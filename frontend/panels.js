@@ -395,15 +395,24 @@ async function openRoutes(userId) {
   await showPanel('routes');
 }
 
+// Address with coordinates, e.g. "123 Main St, Clayton (38.64, -90.31)"
+function placeText(address, spot) {
+  const coords = spot.lat.toFixed(4) + ', ' + spot.lng.toFixed(4);
+
+  return address
+    ? escapeHTML(address) + ' (' + coords + ')'
+    : coords + ' (finding address...)';
+}
+
 async function loadRoutes(panel) {
   const data = await getJSON('/api/users/' + routesUserId + '/routes');
   const list = panel.querySelector('#route-list');
 
   loadedRoutes = data.routes;
-  panel.querySelector('#routes-title').textContent = data.name + "'s routes";
+  panel.querySelector('#routes-title').textContent = data.name + "'s route history";
 
   if (data.routes.length === 0) {
-    list.innerHTML = '<p class="muted">No drives yet.</p>';
+    list.innerHTML = '<p class="muted">No drives in the last 60 days.</p>';
     return;
   }
 
@@ -416,14 +425,19 @@ async function loadRoutes(panel) {
       minute: '2-digit'
     });
     const minutes = Math.max(1, Math.round(r.seconds / 60));
+    const duration = minutes >= 60
+      ? Math.floor(minutes / 60) + ' h ' + (minutes % 60) + ' min'
+      : minutes + ' min';
 
     return `
       <div class="list-item">
         <div>
           <strong>${when}${r.active ? ' (in progress)' : ''}</strong><br>
           <span class="muted">
-            ${r.miles.toFixed(1)} mi, ${minutes} min, top speed ${Math.round(r.topSpeed)} mph
-          </span>
+            ${r.miles.toFixed(1)} mi, ${duration}, top speed ${Math.round(r.topSpeed)} mph
+          </span><br>
+          <span class="muted">From: ${placeText(r.startAddress, r.start)}</span><br>
+          <span class="muted">To: ${r.active ? 'still driving' : placeText(r.endAddress, r.end)}</span>
         </div>
         <button type="button" class="small-button" data-show-route="${r.routeId}">Show</button>
       </div>
@@ -431,23 +445,27 @@ async function loadRoutes(panel) {
   }).join('');
 }
 
-// Draws a drive on the map. Only the start and end are saved, so the line is straight.
-function showRoute(routeId) {
+// Draws a drive on the map, following the path that was saved
+async function showRoute(routeId) {
   const route = loadedRoutes.find((r) => r.routeId === routeId);
 
   if (!route) return;
 
-  const start = [route.start.lat, route.start.lng];
-  const end = [route.end.lat, route.end.lng];
+  const data = await getJSON('/api/routes/' + routeId);
+  let line = data.points.map((pt) => [pt.lat, pt.lng]);
+
+  if (line.length < 2) {
+    line = [[route.start.lat, route.start.lng], [route.end.lat, route.end.lng]];
+  }
 
   showPanel('map');
 
   routeLayer.clearLayers();
-  L.polyline([start, end], { color: '#1d4ed8', weight: 4, dashArray: '6 8' }).addTo(routeLayer);
-  L.circleMarker(start, { radius: 7, color: 'green' })
+  L.polyline(line, { color: '#1d4ed8', weight: 4 }).addTo(routeLayer);
+  L.circleMarker(line[0], { radius: 7, color: 'green' })
     .bindTooltip('Start', { permanent: true }).addTo(routeLayer);
-  L.circleMarker(end, { radius: 7, color: 'red' })
+  L.circleMarker(line[line.length - 1], { radius: 7, color: 'red' })
     .bindTooltip('End', { permanent: true }).addTo(routeLayer);
 
-  map.fitBounds([start, end], { padding: [120, 200], maxZoom: 16 });
+  map.fitBounds(line, { padding: [120, 200], maxZoom: 16 });
 }

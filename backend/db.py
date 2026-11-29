@@ -44,6 +44,11 @@ def close_db(error=None):
 def init_db():
     db = connect()
     db.executescript(SCHEMA.read_text())
+    # Databases made before the address columns existed need them added
+    columns = [row[1] for row in db.execute("PRAGMA table_info(Routes)")]
+    for name in ("startAddress", "endAddress"):
+        if name not in columns:
+            db.execute("ALTER TABLE Routes ADD COLUMN %s VARCHAR(255)" % name)
     if db.execute("SELECT COUNT(*) FROM User").fetchone()[0] == 0:
         add_example_data(db)
     db.commit()
@@ -265,5 +270,16 @@ def get_last_notification_id(user_id):
 
 def get_routes(user_id):
     return get_db().execute(
-        "SELECT * FROM Routes WHERE userId = ? ORDER BY startTime DESC LIMIT 20", (user_id,)
+        "SELECT * FROM Routes WHERE userId = ? ORDER BY startTime DESC", (user_id,)
+    ).fetchall()
+
+
+def get_route(route_id):
+    return get_db().execute("SELECT * FROM Routes WHERE routeId = ?", (route_id,)).fetchone()
+
+
+def get_route_points(route_id):
+    return get_db().execute(
+        "SELECT latitude, longitude, speed FROM RoutePoints WHERE routeId = ? ORDER BY pointId",
+        (route_id,),
     ).fetchall()

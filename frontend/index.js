@@ -95,13 +95,19 @@ let redrawing = false;
 
 
 // Create map markers
-function pin(name, color) {
+function pin(name, color, speed) {
+  const driving = speed !== null;
+  const height = driving ? 62 : 40;
+
+  // While someone is driving, a car and their speed show under the name
+  const drive = driving ? `<b>🚗 ${speed} mph</b>` : '';
+
   return L.divIcon({
     className: '',
-    html: `<div class="pin"><span>${escapeHTML(name)}</span><i style="background:${color}"></i></div>`,
-    iconSize: [120, 40],
-    iconAnchor: [60, 38],
-    popupAnchor: [0, -40]
+    html: `<div class="pin"><span>${escapeHTML(name)}</span>${drive}<i style="background:${color}"></i></div>`,
+    iconSize: [120, height],
+    iconAnchor: [60, height - 2],
+    popupAnchor: [0, -height]
   });
 }
 
@@ -117,7 +123,7 @@ function popupHTML(m) {
   if (m.place) lines.push('At ' + escapeHTML(m.place));
 
   lines.push(
-    `<button type="button" class="small-button" data-routes-user="${m.userId}">View routes</button>`
+    `<button type="button" class="small-button" data-routes-user="${m.userId}">Route history</button>`
   );
 
   return lines.join('<br>');
@@ -163,7 +169,7 @@ async function showCircle(circleId, fit = true) {
 
     const color = m.userId === currentUserId ? 'blue' : 'green';
 
-    const marker = L.marker([m.lat, m.lng], { icon: pin(m.firstName, color) })
+    const marker = L.marker([m.lat, m.lng], { icon: pin(m.firstName, color, m.speed) })
       .bindPopup(popupHTML(m))
       .addTo(markers);
 
@@ -290,11 +296,15 @@ load().catch(() => {
   document.getElementById('user-name').textContent = 'Could not load data';
 });
 
-// Everyone else's pins and notifications update every few seconds
+// Everyone's pins update every few seconds, notifications a bit slower
+let ticks = 0;
+
 setInterval(() => {
   refreshCircle();
-  pollNotifications().catch(() => {});
-}, 10000);
+
+  ticks++;
+  if (ticks % 2 === 0) pollNotifications().catch(() => {});
+}, 4000);
 
 
 // SOS panel controls

@@ -102,6 +102,8 @@ async function loadSettings(panel) {
     box.checked = settings[box.dataset.setting];
   });
 
+  showNotificationState();
+
   // The buttons that move the example people only make sense on the demo account
   panel.querySelector('.demo-tools').classList.toggle('hidden', !isDemoUser);
 }
@@ -121,10 +123,10 @@ document.addEventListener('change', async (e) => {
     return;
   }
 
-  // Ask once for permission to show system notifications
-  if (e.target.checked && setting !== 'pauseSharing' &&
-      'Notification' in window && Notification.permission === 'default') {
-    Notification.requestPermission();
+  if (setting === 'pauseSharing') {
+    document.getElementById('location-status').textContent = e.target.checked
+      ? 'Location sharing is paused. Your circle cannot see you.'
+      : '';
   }
 });
 
@@ -382,6 +384,37 @@ async function deletePlace(placeId) {
   }
 }
 
+// Whether the browser lets this site show system notifications
+function showNotificationState() {
+  const text = document.getElementById('browser-notify-status');
+  const button = document.getElementById('enable-notifications');
+
+  if (!text) return;
+
+  button.classList.add('hidden');
+
+  if (!('Notification' in window)) {
+    text.textContent = "This browser can't show system notifications.";
+  } else if (Notification.permission === 'granted') {
+    text.textContent = 'On. You get a system notification when this tab is in the background.';
+  } else if (Notification.permission === 'denied') {
+    text.textContent = 'Blocked. Allow notifications for this site in your browser settings.';
+  } else {
+    text.textContent = 'Off. Turn them on to get system notifications when this tab is in the background.';
+    button.classList.remove('hidden');
+  }
+}
+
+async function enableNotifications() {
+  const answer = await Notification.requestPermission();
+
+  if (answer === 'granted') {
+    new Notification('Safety Circles', { body: 'Notifications are on.' });
+  }
+
+  showNotificationState();
+}
+
 async function logOut() {
   await send('/api/logout');
   window.location.href = '/';
@@ -394,6 +427,7 @@ function runAction(action) {
   if (action === 'cancel-pick') stopPicking(true);
   if (action === 'find-address') findAddress();
   if (action === 'log-out') logOut();
+  if (action === 'enable-notifications') enableNotifications();
 }
 
 

@@ -144,13 +144,12 @@ def get_circle(circle_id, user_id):
 
 
 def get_circle_members(circle_id, viewer_id):
-    # Someone who paused sharing shows nothing to the others, only to themselves.
+    # Someone who paused sharing stays on the map at the last place they were seen,
+    # marked as paused. Their battery and speed are hidden from the others.
     hidden = "(pauseSharing = 1 AND userId != ?1)"
     return get_db().execute(
-        "SELECT userId, firstName,"
-        " CASE WHEN " + hidden + " THEN NULL ELSE lastLatitude END AS lat,"
-        " CASE WHEN " + hidden + " THEN NULL ELSE lastLongitude END AS lng,"
-        " CASE WHEN " + hidden + " THEN NULL ELSE lastUpdated END AS updated,"
+        "SELECT userId, firstName, lastLatitude AS lat, lastLongitude AS lng,"
+        " lastUpdated AS updated, pauseSharing AS paused,"
         " CASE WHEN " + hidden + " THEN NULL ELSE batteryLevel END AS battery,"
         " CASE WHEN " + hidden + " THEN NULL ELSE lastSpeed END AS speed"
         " FROM User JOIN CircleMembers USING (userId)"

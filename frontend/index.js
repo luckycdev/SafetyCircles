@@ -105,16 +105,18 @@ let redrawing = false;
 
 
 // Create map markers
-function pin(name, color, speed) {
+function pin(name, color, speed, paused) {
   const driving = speed !== null;
-  const height = driving ? 62 : 40;
+  const height = driving || paused ? 62 : 40;
 
-  // While someone is driving, a car and their speed show under the name
-  const drive = driving ? `<b>🚗 ${speed} mph</b>` : '';
+  // Under the name: a car and speed while driving, or a note that sharing is paused
+  let drive = '';
+  if (paused) drive = '<b class="paused">⏸ Paused</b>';
+  else if (driving) drive = `<b>🚗 ${speed} mph</b>`;
 
   return L.divIcon({
     className: '',
-    html: `<div class="pin"><span>${escapeHTML(name)}</span>${drive}<i style="background:${color}"></i></div>`,
+    html: `<div class="pin"><span>${escapeHTML(name)}</span>${drive}<i style="background:${paused ? 'gray' : color}"></i></div>`,
     iconSize: [120, height],
     iconAnchor: [60, height - 2],
     popupAnchor: [0, -height]
@@ -125,7 +127,7 @@ function pin(name, color, speed) {
 function popupHTML(m) {
   const lines = [
     `<strong>${escapeHTML(m.firstName)}</strong>`,
-    'Updated ' + timeAgo(m.updated)
+    (m.paused ? 'Paused location sharing. Last seen ' : 'Updated ') + timeAgo(m.updated)
   ];
 
   if (m.battery !== null) lines.push('Battery: ' + m.battery + '%');
@@ -179,7 +181,7 @@ async function showCircle(circleId, fit = true) {
 
     const color = m.userId === currentUserId ? 'blue' : 'green';
 
-    const marker = L.marker([m.lat, m.lng], { icon: pin(m.firstName, color, m.speed) })
+    const marker = L.marker([m.lat, m.lng], { icon: pin(m.firstName, color, m.speed, m.paused) })
       .bindPopup(popupHTML(m))
       .addTo(markers);
 
@@ -230,9 +232,16 @@ function showToast(message) {
   toasts.appendChild(toast);
   setTimeout(() => toast.remove(), 7000);
 
-  // Also use the system notification when the tab is in the background
-  if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
-    new Notification('Safety Circles', { body: message });
+  // Also use the system notification when you are not looking at this tab
+  const away = document.hidden || !document.hasFocus();
+
+  if (away && 'Notification' in window && Notification.permission === 'granted') {
+    const note = new Notification('Safety Circles', { body: message });
+
+    note.onclick = () => {
+      window.focus();
+      note.close();
+    };
   }
 }
 
@@ -267,6 +276,10 @@ async function sendLocation(position) {
     speed: c.speed === null ? null : c.speed * 2.23694,
     battery: await getBatteryLevel()
   });
+
+  if (res.data.paused) {
+    locationStatus.textContent = 'Location sharing is paused. Your circle cannot see you.';
+  }
 
   if (res.ok && circleSelect.value) {
     await showCircle(circleSelect.value, firstFix);

@@ -346,7 +346,15 @@ select {
 .pin {
   display: flex;
   flex-direction: column;
+  justify-content: flex-end;
   align-items: center;
+  height: 100%;
+}
+
+.pin span,
+.pin b,
+.pin i {
+  flex-shrink: 0;
 }
 
 .pin span {
@@ -355,6 +363,17 @@ select {
   border-radius: 10px;
   padding: 3px 8px;
   font-size: 12px;
+}
+
+.pin b {
+  margin-top: 3px;
+  background: #fff3cd;
+  border: 1px solid #e0c36a;
+  border-radius: 10px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: normal;
+  white-space: nowrap;
 }
 
 .pin i {

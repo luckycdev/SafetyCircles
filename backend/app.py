@@ -78,9 +78,13 @@ def circle(circle_id):
                 if tracking.meters_between(m["lat"], m["lng"], p["latitude"], p["longitude"]) <= p["radius"]:
                     place = p["name"]
                     break
-            recent = tracking.seconds_since(m["updated"]) < 120
-            if recent and m["speed"] is not None and m["speed"] >= tracking.DRIVE_MPH:
-                driving = round(m["speed"])
+            # Driving from the moment a drive starts until it ends, even at a red light
+            recent = tracking.seconds_since(m["updated"]) < 60
+            on_route = db.get_db().execute(
+                "SELECT 1 FROM Routes WHERE userId = ? AND finished = 0", (m["userId"],)
+            ).fetchone()
+            if recent and on_route:
+                driving = round(m["speed"] or 0)
         members.append({
             "userId": m["userId"],
             "firstName": m["firstName"],
@@ -290,6 +294,7 @@ def routes(user_id):
     if user_id != me and not db.shares_circle(me, user_id):
         abort(404)
     tracking.finish_stale_routes(db.get_db())
+    tracking.fill_addresses_later()
     person = db.get_user(user_id)
     return jsonify({
         "name": person["firstName"],
@@ -302,9 +307,25 @@ def routes(user_id):
                 "seconds": r["secondsTaken"],
                 "miles": r["distanceMiles"],
                 "topSpeed": r["topSpeed"],
+                "startAddress": r["startAddress"],
+                "endAddress": r["endAddress"],
                 "active": not r["finished"],
             }
             for r in db.get_routes(user_id)
+        ],
+    })
+
+
+@app.route("/api/routes/<int:route_id>")
+def route_path(route_id):
+    route = db.get_route(route_id)
+    me = session["userId"]
+    if route is None or (route["userId"] != me and not db.shares_circle(me, route["userId"])):
+        abort(404)
+    return jsonify({
+        "points": [
+            {"lat": pt["latitude"], "lng": pt["longitude"], "speed": pt["speed"]}
+            for pt in db.get_route_points(route_id)
         ],
     })
 
@@ -321,4 +342,8 @@ def demo_action():
 
 if __name__ == "__main__":
     db.init_db()
+    conn = db.connect()
+    demo.add_example_routes(conn)
+    tracking.delete_old_routes(conn)
+    conn.close()
     app.run(host=HOST, port=PORT, debug=True)

@@ -14,6 +14,8 @@ STOPPED_MPH = 3       # below this speed someone counts as stopped
 STOP_SECONDS = 120    # stopped for this long ends a drive
 GAP_SECONDS = 180     # no updates for this long also ends a drive
 MIN_DRIVE_MILES = 0.1
+ROUTE_DAYS = 60       # drives older than this are deleted
+POINT_METERS = 15     # a path point is saved after moving this far
 LOW_BATTERY = 20
 WEATHER_EVERY = 600   # seconds between weather checks for one person
 
@@ -145,12 +147,13 @@ def update_route(db, user, lat, lng, speed, when):
 
     if route is None:
         if speed is not None and speed >= DRIVE_MPH:
-            db.execute(
+            cur = db.execute(
                 "INSERT INTO Routes (userId, startingLat, startingLong, endLat, endLong,"
                 " secondsTaken, distanceMiles, topSpeed, startTime, endTime, lastMoving)"
                 " VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)",
                 (user_id, lat, lng, lat, lng, speed, stamp, stamp, stamp),
             )
+            add_route_point(db, cur.lastrowid, lat, lng, stamp, speed)
         return
 
     miles = route["distanceMiles"] + miles_between(route["endLat"], route["endLong"], lat, lng)
@@ -164,9 +167,28 @@ def update_route(db, user, lat, lng, speed, when):
          last_moving, route["routeId"]),
     )
 
+    last = last_route_point(db, route["routeId"])
+    if last is None or meters_between(last["latitude"], last["longitude"], lat, lng) >= POINT_METERS:
+        add_route_point(db, route["routeId"], lat, lng, stamp, speed)
+
     stopped_for = (when - datetime.fromisoformat(last_moving)).total_seconds()
     if stopped_for >= STOP_SECONDS:
         finish_route(db, route["routeId"])
+
+
+def add_route_point(db, route_id, lat, lng, stamp, speed):
+    db.execute(
+        "INSERT INTO RoutePoints (routeId, latitude, longitude, time, speed)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (route_id, lat, lng, stamp, speed),
+    )
+
+
+def last_route_point(db, route_id):
+    return db.execute(
+        "SELECT * FROM RoutePoints WHERE routeId = ? ORDER BY pointId DESC LIMIT 1",
+        (route_id,),
+    ).fetchone()
 
 
 def finish_route(db, route_id):
@@ -179,6 +201,10 @@ def finish_route(db, route_id):
         db.execute("DELETE FROM Routes WHERE routeId = ?", (route_id,))
         return
     db.execute("UPDATE Routes SET finished = 1 WHERE routeId = ?", (route_id,))
+    # Make sure the path ends where the drive ended
+    last = last_route_point(db, route_id)
+    if last is None or meters_between(last["latitude"], last["longitude"], route["endLat"], route["endLong"]) >= 1:
+        add_route_point(db, route_id, route["endLat"], route["endLong"], route["endTime"], None)
     minutes = max(1, round(route["secondsTaken"] / 60))
     ids = only_if_on(db, circle_mate_ids(db, route["userId"]), "completedDriveNotifications")
     notify(
@@ -189,7 +215,22 @@ def finish_route(db, route_id):
     )
 
 
+last_cleanup = 0
+
+
+def delete_old_routes(db):
+    # The path points are deleted along with their route.
+    cutoff = datetime.now(timezone.utc) - timedelta(days=ROUTE_DAYS)
+    db.execute("DELETE FROM Routes WHERE startTime < ?", (cutoff.isoformat(timespec="seconds"),))
+    db.commit()
+
+
 def finish_stale_routes(db):
+    global last_cleanup
+    if time.time() - last_cleanup > 3600:
+        last_cleanup = time.time()
+        delete_old_routes(db)
+
     # A phone that went quiet never sends the update that ends its drive.
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=GAP_SECONDS)
     old = db.execute(
@@ -199,6 +240,70 @@ def finish_stale_routes(db):
     for row in old:
         finish_route(db, row["routeId"])
     db.commit()
+
+
+last_address_try = 0
+address_thread = None
+
+
+def reverse_geocode(lat, lng):
+    # Turns coordinates into a street address using OpenStreetMap's Nominatim
+    request = Request(
+        "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&lat=%.6f&lon=%.6f" % (lat, lng),
+        headers={"User-Agent": "SafetyCircles school project"},
+    )
+    try:
+        with urlopen(request, timeout=8) as response:
+            data = json.load(response)
+    except Exception:
+        return None
+
+    parts = data.get("address", {})
+    street = " ".join(x for x in (parts.get("house_number"), parts.get("road")) if x)
+    town = parts.get("city") or parts.get("town") or parts.get("village") or parts.get("suburb")
+    text = ", ".join(x for x in (street, town) if x)
+    return (text or data.get("display_name") or "")[:250] or None
+
+
+def fill_addresses_later():
+    # Looks up missing route addresses in the background, one lookup per second
+    global last_address_try, address_thread
+    if address_thread is not None and address_thread.is_alive():
+        return
+    if time.time() - last_address_try < 30:
+        return
+    last_address_try = time.time()
+    address_thread = threading.Thread(target=fill_addresses, daemon=True)
+    address_thread.start()
+
+
+def fill_addresses():
+    db = database.connect()
+    try:
+        rows = db.execute(
+            "SELECT routeId, startingLat, startingLong, endLat, endLong, finished,"
+            " startAddress, endAddress FROM Routes"
+            " WHERE startAddress IS NULL OR (finished = 1 AND endAddress IS NULL)"
+            " ORDER BY startTime DESC LIMIT 20"
+        ).fetchall()
+        for row in rows:
+            if row["startAddress"] is None:
+                found = reverse_geocode(row["startingLat"], row["startingLong"])
+                if found is None:
+                    return
+                db.execute("UPDATE Routes SET startAddress = ? WHERE routeId = ?", (found, row["routeId"]))
+                db.commit()
+                time.sleep(1.1)
+            if row["finished"] and row["endAddress"] is None:
+                found = reverse_geocode(row["endLat"], row["endLong"])
+                if found is None:
+                    return
+                db.execute("UPDATE Routes SET endAddress = ? WHERE routeId = ?", (found, row["routeId"]))
+                db.commit()
+                time.sleep(1.1)
+    finally:
+        db.close()
+
 
 
 last_weather_check = {}

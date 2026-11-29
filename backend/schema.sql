@@ -65,7 +65,9 @@ CREATE TABLE IF NOT EXISTS Routes (
   startTime DATETIME NOT NULL,
   endTime DATETIME NOT NULL,
   lastMoving DATETIME NOT NULL,
-  finished INT NOT NULL DEFAULT 0
+  finished INT NOT NULL DEFAULT 0,
+  startAddress VARCHAR(255),
+  endAddress VARCHAR(255)
 );
 
 CREATE TABLE IF NOT EXISTS Notifications (
@@ -77,3 +79,15 @@ CREATE TABLE IF NOT EXISTS Notifications (
   uniqueKey VARCHAR(255),
   UNIQUE (userId, uniqueKey)
 );
+
+CREATE TABLE IF NOT EXISTS RoutePoints (
+  pointId INTEGER PRIMARY KEY AUTOINCREMENT,
+  routeId INTEGER NOT NULL REFERENCES Routes(routeId) ON DELETE CASCADE,
+  latitude DECIMAL(10,7) NOT NULL,
+  longitude DECIMAL(10,7) NOT NULL,
+  time DATETIME NOT NULL,
+  speed DECIMAL(6,3)
+);
+
+CREATE INDEX IF NOT EXISTS RoutePointsRoute ON RoutePoints (routeId);
+CREATE INDEX IF NOT EXISTS RoutesUserStart ON Routes (userId, startTime);

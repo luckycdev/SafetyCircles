@@ -1,9 +1,10 @@
+import secrets
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
 from flask import g
-from werkzeug.security import generate_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 from config import DATABASE
 
@@ -51,12 +52,24 @@ def init_db():
             db.execute("ALTER TABLE Routes ADD COLUMN %s VARCHAR(255)" % name)
     if db.execute("SELECT COUNT(*) FROM User").fetchone()[0] == 0:
         add_example_data(db)
+    lock_example_accounts(db)
     db.commit()
     db.close()
 
 
+def lock_example_accounts(db):
+    # The example accounts are entered with the demo button, never with a password.
+    # Older databases gave them the password "password", so replace that.
+    for row in db.execute("SELECT userId, passwordHash FROM User WHERE email LIKE '%@example.com'").fetchall():
+        if check_password_hash(row["passwordHash"], "password"):
+            db.execute(
+                "UPDATE User SET passwordHash = ? WHERE userId = ?",
+                (generate_password_hash(secrets.token_hex(32)), row["userId"]),
+            )
+
+
 def add_example_data(db):
-    password = generate_password_hash("password")
+    password = generate_password_hash(secrets.token_hex(32))
     # John is the account you sign in as. His location comes from the browser.
     people = [
         ("John", "john@example.com", None, None, None),
@@ -95,6 +108,21 @@ def get_user(user_id):
 
 def get_user_by_email(email):
     return get_db().execute("SELECT * FROM User WHERE email = ?", (email,)).fetchone()
+
+
+def add_user(first_name, last_name, email, phone, password):
+    # Only the hash is saved, never the password. Returns None if the email is taken.
+    db = get_db()
+    try:
+        cur = db.execute(
+            "INSERT INTO User (firstName, lastName, email, phoneNumber, passwordHash)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (first_name, last_name, email, phone, generate_password_hash(password)),
+        )
+    except sqlite3.IntegrityError:
+        return None
+    db.commit()
+    return cur.lastrowid
 
 
 def get_circles(user_id):

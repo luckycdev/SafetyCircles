@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Safety Circles - Log in</title>
+    <link rel="stylesheet" href="/login.css" />
+  </head>
+  <body>
+    <main class="card">
+      <h1>Safety Circles</h1>
+
+      <div class="switch">
+        <button type="button" id="show-login" class="active">Log in</button>
+        <button type="button" id="show-register">Create account</button>
+      </div>
+
+      <form id="login-form">
+        <label>Email
+          <input type="email" name="email" autocomplete="email" required />
+        </label>
+        <label>Password
+          <input type="password" name="password" autocomplete="current-password" required />
+        </label>
+        <p class="error"></p>
+        <button type="submit" class="main-button">Log in</button>
+      </form>
+
+      <form id="register-form" class="hidden">
+        <label>First name
+          <input type="text" name="firstName" maxlength="50" autocomplete="given-name" required />
+        </label>
+        <label>Last name
+          <input type="text" name="lastName" maxlength="50" autocomplete="family-name" required />
+        </label>
+        <label>Email
+          <input type="email" name="email" autocomplete="email" required />
+        </label>
+        <label>Phone number (optional)
+          <input type="tel" name="phoneNumber" maxlength="30" autocomplete="tel" />
+        </label>
+        <label>Password (at least 8 characters)
+          <input type="password" name="password" minlength="8" maxlength="128" autocomplete="new-password" required />
+        </label>
+        <label>Repeat password
+          <input type="password" name="repeat" minlength="8" maxlength="128" autocomplete="new-password" required />
+        </label>
+        <p class="error"></p>
+        <button type="submit" class="main-button">Create account</button>
+      </form>
+
+      <div class="demo">
+        <p>Just looking around?</p>
+        <button type="button" id="demo-button" class="demo-button">Try the demo (log in as John)</button>
+      </div>
+    </main>
+
+    <script src="/login.js"></script>
+  </body>
+</html>

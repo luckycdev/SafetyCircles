@@ -5,6 +5,11 @@ const circleSelect = document.getElementById('circle-select');
 async function getJSON(url) {
   const res = await fetch(url);
 
+  if (res.status === 401) {
+    // The login ran out, so go back to the login page
+    window.location.href = '/';
+  }
+
   if (!res.ok) {
     throw new Error('Request failed: ' + url);
   }
@@ -19,6 +24,10 @@ async function send(url, data, method = 'POST') {
     headers: { 'Content-Type': 'application/json' },
     body: data === undefined ? undefined : JSON.stringify(data)
   });
+
+  if (res.status === 401) {
+    window.location.href = '/';
+  }
 
   let body = {};
 
@@ -90,6 +99,7 @@ const routeLayer = L.layerGroup().addTo(map);
 
 const memberNames = {};
 let currentUserId = null;
+let isDemoUser = false;
 let openPopupUser = null;
 let redrawing = false;
 
@@ -270,6 +280,7 @@ async function load() {
   const user = await getJSON('/api/user');
 
   currentUserId = user.userId;
+  isDemoUser = user.isDemo;
   document.getElementById('user-name').textContent = user.name;
 
   user.circles.forEach((c) => circleSelect.add(new Option(c.name, c.circleId)));
@@ -281,6 +292,8 @@ async function load() {
 
   if (user.circles.length > 0) {
     await showCircle(circleSelect.value);
+  } else {
+    document.getElementById('user-circle').textContent = 'You are not in a circle yet.';
   }
 
   await pollNotifications();
@@ -370,6 +383,13 @@ confirmSos.addEventListener('click', async () => {
   }
 
   // The alert goes out even if the location could not be found
+  if (!circleSelect.value) {
+    statusText.textContent = 'Join a circle first, so there is someone to alert.';
+    const level = await getBatteryLevel();
+    batteryText.textContent = level === null ? 'Not supported by this browser' : level + '%';
+    return;
+  }
+
   const circleName = circleSelect.options[circleSelect.selectedIndex].text;
 
   try {

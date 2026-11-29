@@ -212,7 +212,7 @@ def circle(circle_id):
     for m in db.get_circle_members(circle_id, session["userId"]):
         place = None
         driving = None
-        if m["lat"] is not None:
+        if m["lat"] is not None and not m["paused"]:
             for p in places:
                 if tracking.meters_between(m["lat"], m["lng"], p["latitude"], p["longitude"]) <= p["radius"]:
                     place = p["name"]
@@ -233,6 +233,7 @@ def circle(circle_id):
             "battery": m["battery"],
             "speed": driving,
             "place": place,
+            "paused": bool(m["paused"]),
         })
 
     return jsonify({

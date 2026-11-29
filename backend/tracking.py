@@ -206,6 +206,9 @@ def finish_route(db, route_id):
     if last is None or meters_between(last["latitude"], last["longitude"], route["endLat"], route["endLong"]) >= 1:
         add_route_point(db, route_id, route["endLat"], route["endLong"], route["endTime"], None)
     minutes = max(1, round(route["secondsTaken"] / 60))
+    paused = db.execute("SELECT pauseSharing FROM User WHERE userId = ?", (route["userId"],)).fetchone()
+    if paused["pauseSharing"]:
+        return  # Nobody hears about the drive of someone who paused sharing
     ids = only_if_on(db, circle_mate_ids(db, route["userId"]), "completedDriveNotifications")
     notify(
         db,

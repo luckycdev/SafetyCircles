@@ -353,6 +353,11 @@ select {
 
 .pin span,
 .pin b,
+.pin b.paused {
+  background: #eee;
+  border-color: #bbb;
+}
+
 .pin i {
   flex-shrink: 0;
 }

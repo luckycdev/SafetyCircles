@@ -1,25 +1,87 @@
+import re
+import secrets
+import time
+from datetime import timedelta
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, session, send_from_directory
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 
 import db
 import demo
 import tracking
-from config import EXAMPLE_USER_ID, HOST, PORT, SECRET_KEY
+from config import COOKIE_SECURE, DEMO_LOGIN, EXAMPLE_USER_ID, HOST, PORT, SECRET_KEY
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 PANELS = ("places", "settings", "account", "notifications", "routes")
 
 app = Flask(__name__)
 app.secret_key = SECRET_KEY
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=COOKIE_SECURE,
+    PERMANENT_SESSION_LIFETIME=timedelta(days=14),
+)
 app.teardown_appcontext(db.close_db)
+
+# These can be opened without being logged in. Everything else needs a login.
+PUBLIC_PATHS = (
+    "/", "/login.css", "/login.js",
+    "/api/login", "/api/login/demo", "/api/register", "/api/logout",
+)
+
+# Used to check a password even when the email does not exist, so a wrong
+# email and a wrong password take the same time.
+FAKE_HASH = generate_password_hash(secrets.token_hex(16))
+
+# Failed logins per address, to slow down password guessing
+FAILED_LOGINS = {}
+MAX_FAILS = 8
+FAIL_WINDOW = 300
 
 
 @app.before_request
-def sign_in_example_user():
+def require_login():
+    if request.path in PUBLIC_PATHS:
+        return
+    if logged_in_user() is None:
+        session.clear()
+        return fail("Please log in.", 401)
+
+
+@app.after_request
+def no_caching(response):
+    # Pages and data for one person should never be kept by the browser
+    if request.path == "/" or request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def logged_in_user():
     if "userId" not in session:
-        session["userId"] = EXAMPLE_USER_ID
+        return None
+    return db.get_user(session["userId"])
+
+
+def start_session(user_id):
+    session.clear()
+    session["userId"] = user_id
+    session.permanent = True
+
+
+def wait_seconds():
+    # How long this address has to wait after too many wrong passwords
+    now = time.time()
+    recent = [t for t in FAILED_LOGINS.get(request.remote_addr, []) if now - t < FAIL_WINDOW]
+    FAILED_LOGINS[request.remote_addr] = recent
+    if len(recent) >= MAX_FAILS:
+        return int(FAIL_WINDOW - (now - recent[0])) + 1
+    return 0
+
+
+def valid_email(email):
+    return len(email) <= 100 and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) is not None
 
 
 def fail(message, code=400):
@@ -28,7 +90,83 @@ def fail(message, code=400):
 
 @app.route("/")
 def index():
+    # The login page is all you see until you are logged in
+    if logged_in_user() is None:
+        return send_from_directory(FRONTEND_DIR, "login.html")
     return send_from_directory(FRONTEND_DIR, "index.html")
+
+
+@app.route("/login.css")
+def login_css():
+    return send_from_directory(FRONTEND_DIR, "login.css")
+
+
+@app.route("/login.js")
+def login_script():
+    return send_from_directory(FRONTEND_DIR, "login.js")
+
+
+@app.route("/api/register", methods=["POST"])
+def register():
+    data = request.get_json(silent=True) or {}
+    first = str(data.get("firstName") or "").strip()
+    last = str(data.get("lastName") or "").strip()
+    email = str(data.get("email") or "").strip().lower()
+    phone = str(data.get("phoneNumber") or "").strip()
+    password = str(data.get("password") or "")
+
+    if not first or not last or len(first) > 50 or len(last) > 50:
+        return fail("Enter a first and last name.")
+    if not valid_email(email):
+        return fail("Enter a valid email address.")
+    if len(phone) > 30:
+        return fail("That phone number is too long.")
+    if len(password) < 8:
+        return fail("The password needs at least 8 characters.")
+    if len(password) > 128:
+        return fail("The password can be at most 128 characters.")
+
+    # A new account starts with no circles. The example circles belong to the demo.
+    user_id = db.add_user(first, last, email, phone, password)
+    if user_id is None:
+        return fail("An account with that email already exists.", 409)
+    start_session(user_id)
+    return jsonify({"loggedIn": True})
+
+
+@app.route("/api/login", methods=["POST"])
+def login():
+    wait = wait_seconds()
+    if wait:
+        return fail("Too many wrong passwords. Try again in %d seconds." % wait, 429)
+
+    data = request.get_json(silent=True) or {}
+    email = str(data.get("email") or "").strip().lower()
+    password = str(data.get("password") or "")[:128]
+
+    found = db.get_user_by_email(email)
+    stored = found["passwordHash"] if found else FAKE_HASH
+    if not check_password_hash(stored, password) or found is None:
+        FAILED_LOGINS.setdefault(request.remote_addr, []).append(time.time())
+        return fail("Wrong email or password.", 401)
+
+    FAILED_LOGINS.pop(request.remote_addr, None)
+    start_session(found["userId"])
+    return jsonify({"loggedIn": True})
+
+
+@app.route("/api/login/demo", methods=["POST"])
+def login_demo():
+    if not DEMO_LOGIN or db.get_user(EXAMPLE_USER_ID) is None:
+        abort(404)
+    start_session(EXAMPLE_USER_ID)
+    return jsonify({"loggedIn": True})
+
+
+@app.route("/api/logout", methods=["POST"])
+def logout():
+    session.clear()
+    return jsonify({"loggedIn": False})
 
 
 @app.route("/index.css")
@@ -57,6 +195,7 @@ def user():
     return jsonify({
         "userId": me["userId"],
         "name": me["firstName"] + " " + me["lastName"],
+        "isDemo": me["userId"] == EXAMPLE_USER_ID,
         "circles": [{"circleId": c["circleId"], "name": c["name"]} for c in circles],
     })
 
@@ -238,6 +377,8 @@ def delete_place(place_id):
 def account():
     me = db.get_user(session["userId"])
     if request.method == "POST":
+        if me["userId"] == EXAMPLE_USER_ID:
+            return fail("The demo account can't be changed. Create your own account.", 403)
         data = request.get_json(silent=True) or {}
         first = str(data.get("firstName") or "").strip()
         last = str(data.get("lastName") or "").strip()
@@ -245,7 +386,7 @@ def account():
         phone = str(data.get("phoneNumber") or "").strip()
         if not first or not last:
             return fail("Enter a first and last name.")
-        if "@" not in email or "." not in email.split("@")[-1]:
+        if not valid_email(email):
             return fail("Enter a valid email address.")
         other = db.get_user_by_email(email)
         if other is not None and other["userId"] != me["userId"]:
@@ -264,12 +405,16 @@ def account():
 @app.route("/api/password", methods=["POST"])
 def password():
     me = db.get_user(session["userId"])
+    if me["userId"] == EXAMPLE_USER_ID:
+        return fail("The demo account can't be changed. Create your own account.", 403)
     data = request.get_json(silent=True) or {}
     if not check_password_hash(me["passwordHash"], str(data.get("current") or "")):
         return fail("Your current password is wrong.", 403)
     new_password = str(data.get("new") or "")
     if len(new_password) < 8:
         return fail("The new password needs at least 8 characters.")
+    if len(new_password) > 128:
+        return fail("The new password can be at most 128 characters.")
     db.set_password(me["userId"], new_password)
     return jsonify({"changed": True})
 
@@ -332,6 +477,8 @@ def route_path(route_id):
 
 @app.route("/api/demo", methods=["POST"])
 def demo_action():
+    if session["userId"] != EXAMPLE_USER_ID:
+        return fail("The demo tools only work on the demo account.", 403)
     data = request.get_json(silent=True) or {}
     try:
         message = demo.run(db.get_db(), str(data.get("action")))

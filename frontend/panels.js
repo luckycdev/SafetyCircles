@@ -101,6 +101,9 @@ async function loadSettings(panel) {
   panel.querySelectorAll('[data-setting]').forEach((box) => {
     box.checked = settings[box.dataset.setting];
   });
+
+  // The buttons that move the example people only make sense on the demo account
+  panel.querySelector('.demo-tools').classList.toggle('hidden', !isDemoUser);
 }
 
 document.addEventListener('change', async (e) => {
@@ -379,12 +382,18 @@ async function deletePlace(placeId) {
   }
 }
 
+async function logOut() {
+  await send('/api/logout');
+  window.location.href = '/';
+}
+
 function runAction(action) {
   if (action === 'new-place') openPlaceForm();
   if (action === 'cancel-place') showPanel('places');
   if (action === 'pick-place') startPicking();
   if (action === 'cancel-pick') stopPicking(true);
   if (action === 'find-address') findAddress();
+  if (action === 'log-out') logOut();
 }
 
 

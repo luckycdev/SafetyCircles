@@ -13,7 +13,20 @@ Safety Circles is a web-based personal safety application that helps users share
 4. Run `py backend/app.py`
 5. View the app at `127.0.0.1:5000` (5000 may be different if you changed config.py)
 
-The first run creates `backend/data/safetycircles.db` with example data. The first page is a login page: create an account, or press **Try the demo** to sign in as John, who has the example circles. New accounts start with no circles. Passwords are saved only as salted hashes, and the example accounts have no password, so the demo button is the only way into them. The key that signs the login cookie is made on the first run and saved in `backend/data/secret_key` (not committed). Set `COOKIE_SECURE = True` in config.py when you serve the site over HTTPS, and `DEMO_LOGIN = False` to remove the demo button. John's location, speed and battery come from your browser, so allow location access. The example people (Vincent, Jessica, Victoria) don't move, so Settings has demo buttons that move them to try the notifications. Demo drives are added to the route history on startup. Drives older than 60 days are deleted automatically. If you change an existing table in `schema.sql`, delete the .db file so it is rebuilt. Delete the .db file to reset it.
+The first run creates `backend/data/safetycircles.db` with example data. The first page is a login page: create an account, or press **Try the demo** to sign in as John, who has the example circles, or **Log in as Vincent** to see an SOS from the other side (use a private window if John is open in the same browser). New accounts start with no circles. Passwords are saved only as salted hashes, and the example accounts have no password, so the demo button is the only way into them. The key that signs the login cookie is made on the first run and saved in `backend/data/secret_key` (not committed). Set `COOKIE_SECURE = True` in config.py when you serve the site over HTTPS, and `DEMO_LOGIN = False` to remove the demo button. John's location, speed and battery come from your browser, so allow location access. The example people (Vincent, Jessica, Victoria) don't move, so Settings has demo buttons that move them to try the notifications. Demo drives are added to the route history on startup. Drives older than 60 days are deleted automatically. If you change an existing table in `schema.sql`, delete the .db file so it is rebuilt. Delete the .db file to reset it.
+
+### SOS texts
+
+When someone starts an SOS, the other members of the circle get an in-app notification and a text message with a Google Maps link to the exact spot. They get another text when the SOS ends. A phone number is required to create an account, and a number is saved as +1 and ten digits unless it starts with a country code. Texts are sent with Twilio, and until you set it up the text is printed in the terminal instead.
+
+1. Make a free Twilio account and get a phone number.
+2. Copy `backend/.env.example` to `backend/.env` and fill in your Account SID, Auth Token and Twilio number. The `.env` file is not committed. Restart the app after changing it.
+
+A free trial account can only text numbers you have verified in the Twilio console, and it can only send Twilio's own template messages, not custom text. When Twilio refuses the real message, the app sends the template `sms_customer_support` instead (change `TRIAL_TEMPLATE` in `sms.py` to use another one). That text has no name or location, so those are only in the app. Real SOS texts need an upgraded account, and sending to US numbers may also need carrier registration.
+
+While an SOS is on, the browser asks for the best GPS fix and sends a new location every few seconds, even if sharing is paused. The SOS stays on after a page refresh until it is deactivated. Starting more than 5 SOS alerts in an hour is blocked.
+
+To test texts with your own phone, put `DEMO_PHONE=+1...` in `backend/.env`. When the app starts it gives that number to the example user Vincent, so an SOS from John in the Family circle texts you.
 
 ### Technology Stack
 

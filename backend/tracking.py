@@ -65,6 +65,15 @@ def circle_member_ids(db, circle_id, except_id):
     return [r["userId"] for r in rows]
 
 
+def circle_phones(db, circle_id, except_id):
+    rows = db.execute(
+        "SELECT phoneNumber FROM User JOIN CircleMembers USING (userId)"
+        " WHERE circleId = ? AND userId != ? AND phoneNumber != ''",
+        (circle_id, except_id),
+    ).fetchall()
+    return [r["phoneNumber"] for r in rows]
+
+
 def circle_mate_ids(db, user_id):
     rows = db.execute(
         "SELECT DISTINCT b.userId FROM CircleMembers a JOIN CircleMembers b"

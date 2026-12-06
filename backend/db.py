@@ -1,12 +1,13 @@
 import secrets
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import g
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from config import DATABASE
+import sms
+from config import DATABASE, DEMO_PHONE
 
 SCHEMA = Path(__file__).resolve().parent / "schema.sql"
 
@@ -53,8 +54,16 @@ def init_db():
     if db.execute("SELECT COUNT(*) FROM User").fetchone()[0] == 0:
         add_example_data(db)
     lock_example_accounts(db)
+    set_demo_phone(db)
     db.commit()
     db.close()
+
+
+def set_demo_phone(db):
+    # DEMO_PHONE from .env is Vincent's number, so SOS texts from John reach your phone
+    number = sms.clean_number(DEMO_PHONE)
+    if number:
+        db.execute("UPDATE User SET phoneNumber = ? WHERE email = 'vincent@example.com'", (number,))
 
 
 def lock_example_accounts(db):
@@ -265,9 +274,52 @@ def resolve_alerts(user_id):
     return circles
 
 
+def get_active_alert(user_id, circle_id=None):
+    # This person's SOS that has not been ended yet, if there is one
+    sql = (
+        "SELECT Alerts.*, Circle.name AS circleName FROM Alerts JOIN Circle USING (circleId)"
+        " WHERE Alerts.userId = ? AND Alerts.resolved = 0"
+    )
+    values = [user_id]
+    if circle_id is not None:
+        sql += " AND Alerts.circleId = ?"
+        values.append(circle_id)
+    return get_db().execute(sql + " ORDER BY Alerts.time DESC", values).fetchone()
+
+
+def get_alerts_for_me(user_id):
+    # SOS alerts that are still on, from other people in any of my circles
+    return get_db().execute(
+        "SELECT Alerts.alertId, Alerts.latitude, Alerts.longitude, User.firstName,"
+        " Circle.name AS circleName"
+        " FROM Alerts JOIN User USING (userId) JOIN Circle USING (circleId)"
+        " WHERE Alerts.resolved = 0 AND Alerts.userId != ?1 AND Alerts.circleId IN"
+        " (SELECT circleId FROM CircleMembers WHERE userId = ?1)"
+        " ORDER BY Alerts.time",
+        (user_id,),
+    ).fetchall()
+
+
+def count_recent_alerts(user_id, minutes):
+    since = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(timespec="seconds")
+    return get_db().execute(
+        "SELECT COUNT(*) FROM Alerts WHERE userId = ? AND time > ?", (user_id, since)
+    ).fetchone()[0]
+
+
+def update_alert_location(user_id, lat, lng):
+    # While an SOS is on, its spot follows the person
+    db = get_db()
+    db.execute(
+        "UPDATE Alerts SET latitude = ?, longitude = ? WHERE userId = ? AND resolved = 0",
+        (lat, lng, user_id),
+    )
+    db.commit()
+
+
 def get_alerts(circle_id):
     return get_db().execute(
-        "SELECT User.firstName, Alerts.name, Alerts.latitude, Alerts.longitude, Alerts.time"
+        "SELECT User.userId, User.firstName, Alerts.name, Alerts.latitude, Alerts.longitude, Alerts.time"
         " FROM Alerts JOIN User USING (userId)"
         " WHERE Alerts.circleId = ? AND Alerts.resolved = 0"
         " ORDER BY Alerts.time DESC LIMIT 10",

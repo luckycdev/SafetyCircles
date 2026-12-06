@@ -1,3 +1,4 @@
 __pycache__/
 backend/data/*.db
 backend/data/secret_key
+backend/.env

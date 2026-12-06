@@ -9,6 +9,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import db
 import demo
+import sms
 import tracking
 from config import COOKIE_SECURE, DEMO_LOGIN, EXAMPLE_USER_ID, HOST, PORT, SECRET_KEY
 
@@ -39,6 +40,9 @@ FAKE_HASH = generate_password_hash(secrets.token_hex(16))
 FAILED_LOGINS = {}
 MAX_FAILS = 8
 FAIL_WINDOW = 300
+
+# So nobody can use the SOS button to spam their circle with texts
+MAX_SOS_PER_HOUR = 5
 
 
 @app.before_request
@@ -80,6 +84,10 @@ def wait_seconds():
     return 0
 
 
+def is_demo_account(user):
+    return user["userId"] == EXAMPLE_USER_ID or user["email"] == "vincent@example.com"
+
+
 def valid_email(email):
     return len(email) <= 100 and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) is not None
 
@@ -119,8 +127,9 @@ def register():
         return fail("Enter a first and last name.")
     if not valid_email(email):
         return fail("Enter a valid email address.")
-    if len(phone) > 30:
-        return fail("That phone number is too long.")
+    phone = sms.clean_number(phone)
+    if phone is None:
+        return fail("Enter a valid phone number, so your circle can text you in an emergency.")
     if len(password) < 8:
         return fail("The password needs at least 8 characters.")
     if len(password) > 128:
@@ -157,9 +166,15 @@ def login():
 
 @app.route("/api/login/demo", methods=["POST"])
 def login_demo():
-    if not DEMO_LOGIN or db.get_user(EXAMPLE_USER_ID) is None:
+    # John is the main demo account. Vincent is there to see an SOS from the other side.
+    data = request.get_json(silent=True) or {}
+    if data.get("user") == "vincent":
+        user = db.get_user_by_email("vincent@example.com")
+    else:
+        user = db.get_user(EXAMPLE_USER_ID)
+    if not DEMO_LOGIN or user is None:
         abort(404)
-    start_session(EXAMPLE_USER_ID)
+    start_session(user["userId"])
     return jsonify({"loggedIn": True})
 
 
@@ -192,11 +207,13 @@ def panel(name):
 def user():
     me = db.get_user(session["userId"])
     circles = db.get_circles(me["userId"])
+    sos = db.get_active_alert(me["userId"])
     return jsonify({
         "userId": me["userId"],
         "name": me["firstName"] + " " + me["lastName"],
         "isDemo": me["userId"] == EXAMPLE_USER_ID,
         "circles": [{"circleId": c["circleId"], "name": c["name"]} for c in circles],
+        "sos": {"circleId": sos["circleId"], "name": sos["circleName"]} if sos else None,
     })
 
 
@@ -208,11 +225,16 @@ def circle(circle_id):
     tracking.finish_stale_routes(db.get_db())
     places = db.get_circle_places(circle_id)
 
+    alerts = db.get_alerts(circle_id)
+    sos_users = [a["userId"] for a in alerts]
+
     members = []
     for m in db.get_circle_members(circle_id, session["userId"]):
         place = None
         driving = None
-        if m["lat"] is not None and not m["paused"]:
+        # An SOS ignores paused sharing
+        paused = bool(m["paused"]) and m["userId"] not in sos_users
+        if m["lat"] is not None and not paused:
             for p in places:
                 if tracking.meters_between(m["lat"], m["lng"], p["latitude"], p["longitude"]) <= p["radius"]:
                     place = p["name"]
@@ -233,7 +255,8 @@ def circle(circle_id):
             "battery": m["battery"],
             "speed": driving,
             "place": place,
-            "paused": bool(m["paused"]),
+            "paused": paused,
+            "sos": m["userId"] in sos_users,
         })
 
     return jsonify({
@@ -247,7 +270,7 @@ def circle(circle_id):
         "alerts": [
             {"firstName": a["firstName"], "name": a["name"], "lat": a["latitude"],
              "lng": a["longitude"], "time": a["time"]}
-            for a in db.get_alerts(circle_id)
+            for a in alerts
         ],
     })
 
@@ -278,8 +301,11 @@ def location():
     if coords is None:
         return fail("Bad coordinates.")
     me = session["userId"]
-    if db.get_settings(me)["pauseSharing"]:
+    on_sos = db.get_active_alert(me) is not None
+    if db.get_settings(me)["pauseSharing"] and not on_sos:
         return jsonify({"paused": True})
+    if on_sos:
+        db.update_alert_location(me, *coords)
 
     speed = read_number(data.get("speed"))
     battery = read_number(data.get("battery"))
@@ -296,18 +322,42 @@ def location():
 def alerts():
     data = request.get_json(silent=True) or {}
     circle_id = data.get("circleId")
-    if db.get_circle(circle_id, session["userId"]) is None:
+    found = db.get_circle(circle_id, session["userId"])
+    if found is None:
         abort(404)
     me = db.get_user(session["userId"])
+
+    # Pressing the button twice shouldn't text everyone twice
+    if db.get_active_alert(me["userId"], circle_id):
+        return jsonify({"sent": True, "already": True})
+    if db.count_recent_alerts(me["userId"], 60) >= MAX_SOS_PER_HOUR:
+        return fail("You started too many SOS alerts in the last hour.", 429)
+
     # The coordinates are optional: an SOS still goes out if the GPS fails.
     coords = read_coordinates(data) or (None, None)
     db.add_alert(circle_id, me["userId"], *coords)
 
+    message = "%s sent an SOS alert in %s." % (me["firstName"], found["name"])
     conn = db.get_db()
     others = tracking.circle_member_ids(conn, circle_id, me["userId"])
-    tracking.notify(conn, others, "sos", me["firstName"] + " sent an SOS alert")
+    tracking.notify(conn, others, "sos", message)
     conn.commit()
+
+    if coords[0] is None:
+        text = message + " Their location is not available yet, open Safety Circles."
+    else:
+        text = message + " Location: " + sms.maps_link(*coords)
+    sms.send_later(tracking.circle_phones(conn, circle_id, me["userId"]), text)
     return jsonify({"sent": True})
+
+
+@app.route("/api/alerts/active")
+def active_alerts():
+    return jsonify({"items": [
+        {"id": a["alertId"], "firstName": a["firstName"], "circle": a["circleName"],
+         "lat": a["latitude"], "lng": a["longitude"]}
+        for a in db.get_alerts_for_me(session["userId"])
+    ]})
 
 
 @app.route("/api/alerts/resolve", methods=["POST"])
@@ -315,8 +365,11 @@ def resolve_alerts():
     me = db.get_user(session["userId"])
     conn = db.get_db()
     for circle_id in db.resolve_alerts(me["userId"]):
+        circle_name = db.get_circle(circle_id, me["userId"])["name"]
+        message = "%s ended their SOS alert in %s." % (me["firstName"], circle_name)
         others = tracking.circle_member_ids(conn, circle_id, me["userId"])
-        tracking.notify(conn, others, "sos", me["firstName"] + " ended their SOS alert")
+        tracking.notify(conn, others, "sos_end", message)
+        sms.send_later(tracking.circle_phones(conn, circle_id, me["userId"]), message)
     conn.commit()
     return jsonify({"resolved": True})
 
@@ -378,7 +431,7 @@ def delete_place(place_id):
 def account():
     me = db.get_user(session["userId"])
     if request.method == "POST":
-        if me["userId"] == EXAMPLE_USER_ID:
+        if is_demo_account(me):
             return fail("The demo account can't be changed. Create your own account.", 403)
         data = request.get_json(silent=True) or {}
         first = str(data.get("firstName") or "").strip()
@@ -389,6 +442,9 @@ def account():
             return fail("Enter a first and last name.")
         if not valid_email(email):
             return fail("Enter a valid email address.")
+        phone = sms.clean_number(phone)
+        if phone is None:
+            return fail("Enter a valid phone number, so your circle can text you in an emergency.")
         other = db.get_user_by_email(email)
         if other is not None and other["userId"] != me["userId"]:
             return fail("That email is already used by another account.", 409)
@@ -406,7 +462,7 @@ def account():
 @app.route("/api/password", methods=["POST"])
 def password():
     me = db.get_user(session["userId"])
-    if me["userId"] == EXAMPLE_USER_ID:
+    if is_demo_account(me):
         return fail("The demo account can't be changed. Create your own account.", 403)
     data = request.get_json(silent=True) or {}
     if not check_password_hash(me["passwordHash"], str(data.get("current") or "")):

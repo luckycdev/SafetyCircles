@@ -57,16 +57,14 @@ function timeAgo(iso) {
   return Math.round(seconds / 86400) + ' days ago';
 }
 
-function getPosition() {
+function getPosition(options = { timeout: 10000 }) {
   return new Promise((resolve) => {
     if (!navigator.geolocation) {
       resolve(null);
       return;
     }
 
-    navigator.geolocation.getCurrentPosition(resolve, () => resolve(null), {
-      timeout: 10000
-    });
+    navigator.geolocation.getCurrentPosition(resolve, () => resolve(null), options);
   });
 }
 
@@ -102,21 +100,23 @@ let currentUserId = null;
 let isDemoUser = false;
 let openPopupUser = null;
 let redrawing = false;
+let sosNearby = false;
 
 
 // Create map markers
-function pin(name, color, speed, paused) {
+function pin(name, color, speed, paused, sos) {
   const driving = speed !== null;
-  const height = driving || paused ? 62 : 40;
+  const height = driving || paused || sos ? 62 : 40;
 
-  // Under the name: a car and speed while driving, or a note that sharing is paused
+  // Under the name: SOS, a car and speed while driving, or a note that sharing is paused
   let drive = '';
-  if (paused) drive = '<b class="paused">⏸ Paused</b>';
+  if (sos) drive = '<b class="sos">🚨 SOS</b>';
+  else if (paused) drive = '<b class="paused">⏸ Paused</b>';
   else if (driving) drive = `<b>🚗 ${speed} mph</b>`;
 
   return L.divIcon({
     className: '',
-    html: `<div class="pin"><span>${escapeHTML(name)}</span>${drive}<i style="background:${paused ? 'gray' : color}"></i></div>`,
+    html: `<div class="pin"><span>${escapeHTML(name)}</span>${drive}<i style="background:${sos ? 'red' : paused ? 'gray' : color}"></i></div>`,
     iconSize: [120, height],
     iconAnchor: [60, height - 2],
     popupAnchor: [0, -height]
@@ -129,6 +129,13 @@ function popupHTML(m) {
     `<strong>${escapeHTML(m.firstName)}</strong>`,
     (m.paused ? 'Paused location sharing. Last seen ' : 'Updated ') + timeAgo(m.updated)
   ];
+
+  if (m.sos) {
+    lines.splice(1, 0, '<b style="color:#e32636">SOS: needs help</b>');
+    lines.push(
+      `<a href="https://www.google.com/maps?q=${m.lat},${m.lng}" target="_blank" rel="noopener">Open in Google Maps</a>`
+    );
+  }
 
   if (m.battery !== null) lines.push('Battery: ' + m.battery + '%');
   if (m.speed !== null) lines.push('Driving: ' + m.speed + ' mph');
@@ -146,6 +153,7 @@ function popupHTML(m) {
 async function showCircle(circleId, fit = true) {
   const circle = await getJSON('/api/circles/' + circleId);
   const reopen = openPopupUser;
+  sosNearby = circle.alerts.length > 0;
 
   redrawing = true;
   markers.clearLayers();
@@ -181,7 +189,7 @@ async function showCircle(circleId, fit = true) {
 
     const color = m.userId === currentUserId ? 'blue' : 'green';
 
-    const marker = L.marker([m.lat, m.lng], { icon: pin(m.firstName, color, m.speed, m.paused) })
+    const marker = L.marker([m.lat, m.lng], { icon: pin(m.firstName, color, m.speed, m.paused, m.sos) })
       .bindPopup(popupHTML(m))
       .addTo(markers);
 
@@ -202,10 +210,8 @@ async function showCircle(circleId, fit = true) {
   circle.alerts.forEach((a) => {
     if (a.lat === null || a.lng === null) return;
 
-    const when = new Date(a.time).toLocaleString();
-
-    L.circleMarker([a.lat, a.lng], { radius: 9, color: 'red' })
-      .bindPopup(`${escapeHTML(a.firstName)}: ${escapeHTML(a.name)}<br>${when}`)
+    // A red ring around the pin of the person who needs help
+    L.circleMarker([a.lat, a.lng], { radius: 22, color: 'red', fillOpacity: 0.15, interactive: false })
       .addTo(markers);
   });
 
@@ -225,18 +231,57 @@ function refreshCircle() {
 const toasts = document.getElementById('toasts');
 let lastNotificationId = null;
 
-function showToast(message) {
-  const toast = document.createElement('div');
-  toast.className = 'toast';
-  toast.textContent = message;
-  toasts.appendChild(toast);
-  setTimeout(() => toast.remove(), 7000);
+// A big red banner for every SOS that is still on. It comes from the server, so it
+// stays until that SOS is over, even if the page is refreshed.
+async function syncSosBanners() {
+  const data = await getJSON('/api/alerts/active');
+  const box = document.getElementById('sos-banners');
+  const ids = data.items.map((a) => String(a.id));
+
+  box.querySelectorAll('.sos-banner').forEach((banner) => {
+    if (!ids.includes(banner.dataset.id)) banner.remove();
+  });
+
+  data.items.forEach((a) => {
+    if (box.querySelector(`[data-id="${a.id}"]`)) return;
+
+    const banner = document.createElement('div');
+    banner.className = 'sos-banner';
+    banner.dataset.id = a.id;
+    banner.innerHTML = '<strong>🚨 SOS ALERT 🚨</strong><span></span><button type="button">Show on map</button>';
+    banner.querySelector('span').textContent = a.firstName + ' needs help (' + a.circle + ')';
+
+    banner.querySelector('button').addEventListener('click', () => {
+      if (a.lat !== null) map.setView([a.lat, a.lng], 16);
+    });
+
+    box.appendChild(banner);
+
+    // Buzzes on phones that allow it
+    if (navigator.vibrate) navigator.vibrate([400, 150, 400, 150, 800]);
+  });
+}
+
+function showToast(message, kind) {
+  const sos = kind === 'sos';
+
+  // An SOS shows as a banner instead
+  if (!sos) {
+    const toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.textContent = message;
+    toasts.appendChild(toast);
+    setTimeout(() => toast.remove(), 7000);
+  }
 
   // Also use the system notification when you are not looking at this tab
   const away = document.hidden || !document.hasFocus();
 
   if (away && 'Notification' in window && Notification.permission === 'granted') {
-    const note = new Notification('Safety Circles', { body: message });
+    const note = new Notification(sos ? '🚨 SOS ALERT' : 'Safety Circles', {
+      body: message,
+      requireInteraction: sos
+    });
 
     note.onclick = () => {
       window.focus();
@@ -251,21 +296,61 @@ async function pollNotifications() {
   const data = await getJSON(url);
 
   // Old notifications only show up in the list, not as popups
-  if (!first) data.items.forEach((n) => showToast(n.message));
+  if (!first) data.items.forEach((n) => showToast(n.message, n.type));
 
   lastNotificationId = data.lastId;
+  await syncSosBanners().catch(() => {});
 }
 
 
 // Send this device's location, speed and battery so the circle can see them
 const locationStatus = document.getElementById('location-status');
 let firstFix = true;
+let sosOn = false;
+let lastSent = 0;
+let waitingPosition = null;
+let watchId = null;
 
 function locationFailed(error) {
   locationStatus.textContent = 'Your location is unavailable: ' + error.message;
 }
 
+// During an SOS the GPS is asked for its best fix and never a saved one
+function startWatching(precise) {
+  if (!navigator.geolocation) {
+    locationStatus.textContent = 'Your browser does not support location.';
+    return;
+  }
+
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+
+  const options = precise ? { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 } : undefined;
+  watchId = navigator.geolocation.watchPosition(sendLocation, locationFailed, options);
+}
+
 async function sendLocation(position) {
+  // The GPS can report every second during an SOS, so only send every few seconds
+  if (sosOn) {
+    showSosPosition(position);
+
+    const wait = 3000 - (Date.now() - lastSent);
+
+    if (wait > 0) {
+      // Too soon, so send the newest position when the wait is over
+      if (waitingPosition === null) {
+        setTimeout(() => {
+          const latest = waitingPosition;
+          waitingPosition = null;
+          sendLocation(latest);
+        }, wait);
+      }
+
+      waitingPosition = position;
+      return;
+    }
+  }
+
+  lastSent = Date.now();
   locationStatus.textContent = '';
 
   const c = position.coords;
@@ -298,6 +383,12 @@ async function load() {
 
   user.circles.forEach((c) => circleSelect.add(new Option(c.name, c.circleId)));
 
+  // An SOS started before a refresh is still on
+  if (user.sos) {
+    sosOn = true;
+    showSosActive('Alert is on for ' + user.sos.name + '.');
+  }
+
   circleSelect.addEventListener('change', () => {
     routeLayer.clearLayers();
     showCircle(circleSelect.value);
@@ -311,26 +402,22 @@ async function load() {
 
   await pollNotifications();
 
-  if (navigator.geolocation) {
-    navigator.geolocation.watchPosition(sendLocation, locationFailed);
-  } else {
-    locationStatus.textContent = 'Your browser does not support location.';
-  }
+  startWatching(sosOn);
 }
 
 load().catch(() => {
   document.getElementById('user-name').textContent = 'Could not load data';
 });
 
-// Everyone's pins update every few seconds, notifications a bit slower
+// Pins update every few seconds, and faster while someone has an SOS on
 let ticks = 0;
 
 setInterval(() => {
-  refreshCircle();
-
   ticks++;
+
+  if (sosOn || sosNearby || ticks % 2 === 0) refreshCircle();
   if (ticks % 2 === 0) pollNotifications().catch(() => {});
-}, 4000);
+}, 2000);
 
 
 // SOS panel controls
@@ -347,8 +434,28 @@ const stopSos = document.getElementById('stop-sos');
 
 function openSosPanel() {
   sosPanel.classList.remove('hidden');
-  sosConfirmation.classList.remove('hidden');
-  sosActive.classList.add('hidden');
+  sosConfirmation.classList.toggle('hidden', sosOn);
+  sosActive.classList.toggle('hidden', !sosOn);
+}
+
+// Shows the panel for an SOS that is already on
+function showSosActive(status) {
+  sosPanel.classList.remove('hidden');
+  sosConfirmation.classList.add('hidden');
+  sosActive.classList.remove('hidden');
+  document.getElementById('sos-status').textContent = status;
+
+  getBatteryLevel().then((level) => {
+    document.getElementById('sos-battery').textContent = level === null ? 'Not supported by this browser' : level + '%';
+  });
+}
+
+// Keeps the numbers in the panel up to date while the SOS is on
+function showSosPosition(position) {
+  const { latitude, longitude, accuracy } = position.coords;
+
+  document.getElementById('sos-location').textContent = `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
+  document.getElementById('sos-accuracy').textContent = `Within ${Math.round(accuracy)} metres`;
 }
 
 function closeSosPanel() {
@@ -376,20 +483,14 @@ confirmSos.addEventListener('click', async () => {
   batteryText.textContent = 'Checking battery...';
   statusText.textContent = 'Sending alert...';
 
-  const position = await getPosition();
+  // Ask for the best GPS fix, or a recent one if that takes too long
+  const position =
+    (await getPosition({ enableHighAccuracy: true, maximumAge: 0, timeout: 8000 })) ||
+    (await getPosition({ maximumAge: 300000, timeout: 3000 }));
 
   if (position) {
-    const { latitude, longitude, accuracy } = position.coords;
-
-    locationText.textContent = `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`;
-    accuracyText.textContent = `Within ${Math.round(accuracy)} metres`;
-
-    L.circleMarker([latitude, longitude], {
-      radius: 9,
-      color: 'red'
-    }).addTo(map).bindPopup('Your current location').openPopup();
-
-    map.setView([latitude, longitude], 15);
+    showSosPosition(position);
+    map.setView([position.coords.latitude, position.coords.longitude], 16);
   } else {
     locationText.textContent = 'Location unavailable';
     accuracyText.textContent = 'GPS permission denied or unavailable';
@@ -414,7 +515,13 @@ confirmSos.addEventListener('click', async () => {
 
     statusText.textContent = res.ok
       ? 'Alert sent to ' + circleName + '.'
-      : 'Could not send the alert.';
+      : res.data.error || 'Could not send the alert.';
+
+    if (res.ok) {
+      // Keep sending the location, with the best GPS, until the SOS is ended
+      sosOn = true;
+      startWatching(true);
+    }
 
     refreshCircle();
   } catch {
@@ -432,6 +539,9 @@ confirmSos.addEventListener('click', async () => {
 // Deactivate SOS: ends the alert for the circle
 stopSos.addEventListener('click', async () => {
   await send('/api/alerts/resolve', {});
+
+  sosOn = false;
+  startWatching(false);
 
   sosActive.classList.add('hidden');
   sosConfirmation.classList.remove('hidden');

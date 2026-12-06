@@ -2,6 +2,11 @@ import os
 import secrets
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+# Reads backend/.env if it exists (see .env.example)
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
 HOST = "0.0.0.0"
 PORT = 5000
 
@@ -16,6 +21,10 @@ COOKIE_SECURE = False
 # Set DEMO_LOGIN to False to remove it before a real deployment.
 DEMO_LOGIN = True
 EXAMPLE_USER_ID = 1
+
+# Your own number for testing SOS texts. It goes in backend/.env and is given to
+# the example user Vincent when the app starts, so his circle's texts reach you.
+DEMO_PHONE = os.environ.get("DEMO_PHONE", "")
 
 
 def get_secret_key():
@@ -33,3 +42,10 @@ def get_secret_key():
 
 
 SECRET_KEY = get_secret_key()
+
+
+# Twilio keys for the SOS text messages. They go in backend/.env, which is not
+# committed. See the README.
+TWILIO_SID = os.environ.get("TWILIO_ACCOUNT_SID", "")
+TWILIO_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "")
+TWILIO_FROM = os.environ.get("TWILIO_FROM_NUMBER", "")

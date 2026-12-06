@@ -40,7 +40,8 @@
 
       <div id="sos-confirmation">
         <p>Are you sure you want to activate Emergency SOS?</p>
-        <p class="sos-note">This sends an alert with your location to the selected circle. Emergency services are not contacted.</p>
+        <p class="sos-note">This notifies and texts the selected circle with your location. Emergency services are not contacted, so call 911 if you are in danger.</p>
+        <a class="call-button" href="tel:911">Call 911</a>
         <div class="sos-actions">
           <button id="cancel-sos" type="button" class="secondary-button">
             Cancel
@@ -60,6 +61,7 @@
           <p><strong>Battery level:</strong> <span id="sos-battery">Unavailable</span></p>
         </div>
         <p id="sos-status" class="sos-note"></p>
+        <a class="call-button" href="tel:911">Call 911</a>
         <button id="stop-sos" type="button" class="secondary-button">
           Deactivate SOS
         </button>
@@ -83,6 +85,7 @@
       <button type="button" class="small-button" data-action="cancel-pick">Cancel</button>
     </div>
 
+    <div id="sos-banners"></div>
     <div id="toasts"></div>
 
     <script

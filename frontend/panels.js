@@ -170,13 +170,16 @@ async function saveAccount(form) {
     firstName: form.elements.firstName.value,
     lastName: form.elements.lastName.value,
     email: form.elements.email.value,
-    phoneNumber: form.elements.phoneNumber.value
+    phoneNumber: form.elements.phoneNumber.value,
+    password: form.elements.password.value
   });
 
   if (!res.ok) {
     status.textContent = res.data.error || 'Could not save your changes.';
     return;
   }
+
+  form.elements.password.value = '';
 
   status.textContent = 'Saved.';
   document.getElementById('user-name').textContent = res.data.name;

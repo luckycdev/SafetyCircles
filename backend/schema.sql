@@ -20,12 +20,23 @@ CREATE TABLE IF NOT EXISTS User (
 CREATE TABLE IF NOT EXISTS Circle (
   circleId INTEGER PRIMARY KEY AUTOINCREMENT,
   name VARCHAR(50) NOT NULL,
-  ownerId INTEGER NOT NULL REFERENCES User(userId)
+  ownerId INTEGER NOT NULL REFERENCES User(userId),
+  inviteCode VARCHAR(10)
 );
 
 CREATE TABLE IF NOT EXISTS CircleMembers (
   circleId INTEGER NOT NULL REFERENCES Circle(circleId),
   userId INTEGER NOT NULL REFERENCES User(userId),
+  PRIMARY KEY (circleId, userId)
+);
+
+-- Someone waiting to get into a circle. If invitedBy is empty they asked with the
+-- circle's code and the owner decides. Otherwise a member invited them and they decide.
+CREATE TABLE IF NOT EXISTS CircleRequests (
+  circleId INTEGER NOT NULL REFERENCES Circle(circleId),
+  userId INTEGER NOT NULL REFERENCES User(userId),
+  invitedBy INTEGER REFERENCES User(userId),
+  time DATETIME NOT NULL,
   PRIMARY KEY (circleId, userId)
 );
 

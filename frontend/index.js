@@ -220,6 +220,26 @@ async function showCircle(circleId, fit = true) {
   }
 }
 
+// Loads the circle list again, after a circle was created, joined, left or deleted
+async function reloadCircles(selectId) {
+  const user = await getJSON('/api/user');
+
+  circleSelect.innerHTML = '';
+  user.circles.forEach((c) => circleSelect.add(new Option(c.name, c.circleId)));
+
+  if (selectId) circleSelect.value = selectId;
+
+  routeLayer.clearLayers();
+
+  if (circleSelect.value) {
+    await showCircle(circleSelect.value);
+  } else {
+    markers.clearLayers();
+    placeLayer.clearLayers();
+    document.getElementById('user-circle').textContent = 'You are not in a circle yet.';
+  }
+}
+
 function refreshCircle() {
   if (circleSelect.value) {
     showCircle(circleSelect.value, false).catch(() => {});

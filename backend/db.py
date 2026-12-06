@@ -51,12 +51,38 @@ def init_db():
     for name in ("startAddress", "endAddress"):
         if name not in columns:
             db.execute("ALTER TABLE Routes ADD COLUMN %s VARCHAR(255)" % name)
+    # The same for the invite codes of circles
+    columns = [row[1] for row in db.execute("PRAGMA table_info(Circle)")]
+    if "inviteCode" not in columns:
+        db.execute("ALTER TABLE Circle ADD COLUMN inviteCode VARCHAR(10)")
     if db.execute("SELECT COUNT(*) FROM User").fetchone()[0] == 0:
         add_example_data(db)
     lock_example_accounts(db)
     set_demo_phone(db)
+    fill_invite_codes(db)
     db.commit()
     db.close()
+
+
+# No 0, O, 1 or I, so a code is easy to read out loud
+CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def new_invite_code(db):
+    while True:
+        code = "".join(secrets.choice(CODE_LETTERS) for _ in range(6))
+        if db.execute("SELECT 1 FROM Circle WHERE inviteCode = ?", (code,)).fetchone() is None:
+            return code
+
+
+def fill_invite_codes(db):
+    # Circles made before invite codes existed get one
+    for row in db.execute("SELECT circleId FROM Circle WHERE inviteCode IS NULL").fetchall():
+        db.execute(
+            "UPDATE Circle SET inviteCode = ? WHERE circleId = ?",
+            (new_invite_code(db), row["circleId"]),
+        )
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS CircleInviteCode ON Circle(inviteCode)")
 
 
 def set_demo_phone(db):
@@ -119,6 +145,10 @@ def get_user_by_email(email):
     return get_db().execute("SELECT * FROM User WHERE email = ?", (email,)).fetchone()
 
 
+def get_user_by_phone(phone):
+    return get_db().execute("SELECT * FROM User WHERE phoneNumber = ?", (phone,)).fetchone()
+
+
 def add_user(first_name, last_name, email, phone, password):
     # Only the hash is saved, never the password. Returns None if the email is taken.
     db = get_db()
@@ -150,6 +180,123 @@ def get_circle(circle_id, user_id):
         " WHERE Circle.circleId = ? AND CircleMembers.userId = ?",
         (circle_id, user_id),
     ).fetchone()
+
+
+def create_circle(user_id, name):
+    db = get_db()
+    cur = db.execute(
+        "INSERT INTO Circle (name, ownerId, inviteCode) VALUES (?, ?, ?)",
+        (name, user_id, new_invite_code(db)),
+    )
+    db.execute(
+        "INSERT INTO CircleMembers (circleId, userId) VALUES (?, ?)", (cur.lastrowid, user_id)
+    )
+    db.commit()
+    return cur.lastrowid
+
+
+def get_circle_by_code(code):
+    return get_db().execute("SELECT * FROM Circle WHERE inviteCode = ?", (code,)).fetchone()
+
+
+def get_my_circles(user_id):
+    return get_db().execute(
+        "SELECT Circle.* FROM Circle JOIN CircleMembers USING (circleId)"
+        " WHERE CircleMembers.userId = ? ORDER BY Circle.name",
+        (user_id,),
+    ).fetchall()
+
+
+def get_circle_people(circle_id):
+    return get_db().execute(
+        "SELECT User.userId, User.firstName, User.lastName FROM User"
+        " JOIN CircleMembers USING (userId) WHERE CircleMembers.circleId = ?"
+        " ORDER BY User.firstName",
+        (circle_id,),
+    ).fetchall()
+
+
+def rename_circle(circle_id, name):
+    db = get_db()
+    db.execute("UPDATE Circle SET name = ? WHERE circleId = ?", (name, circle_id))
+    db.commit()
+
+
+def change_invite_code(circle_id):
+    db = get_db()
+    db.execute(
+        "UPDATE Circle SET inviteCode = ? WHERE circleId = ?", (new_invite_code(db), circle_id)
+    )
+    db.commit()
+
+
+def add_member(circle_id, user_id):
+    db = get_db()
+    db.execute(
+        "INSERT OR IGNORE INTO CircleMembers (circleId, userId) VALUES (?, ?)",
+        (circle_id, user_id),
+    )
+    db.execute("DELETE FROM CircleRequests WHERE circleId = ? AND userId = ?", (circle_id, user_id))
+    db.commit()
+
+
+def remove_member(circle_id, user_id):
+    # Also ends an SOS they had on in this circle
+    db = get_db()
+    db.execute("DELETE FROM CircleMembers WHERE circleId = ? AND userId = ?", (circle_id, user_id))
+    db.execute(
+        "UPDATE Alerts SET resolved = 1 WHERE circleId = ? AND userId = ?", (circle_id, user_id)
+    )
+    db.commit()
+
+
+def delete_circle(circle_id):
+    db = get_db()
+    for table in ("Places", "Alerts", "CircleMembers", "CircleRequests"):
+        db.execute("DELETE FROM " + table + " WHERE circleId = ?", (circle_id,))
+    db.execute("DELETE FROM Circle WHERE circleId = ?", (circle_id,))
+    db.commit()
+
+
+def get_request(circle_id, user_id):
+    return get_db().execute(
+        "SELECT * FROM CircleRequests WHERE circleId = ? AND userId = ?", (circle_id, user_id)
+    ).fetchone()
+
+
+def add_request(circle_id, user_id, invited_by):
+    db = get_db()
+    db.execute(
+        "INSERT OR IGNORE INTO CircleRequests (circleId, userId, invitedBy, time)"
+        " VALUES (?, ?, ?, ?)",
+        (circle_id, user_id, invited_by, now()),
+    )
+    db.commit()
+
+
+def delete_request(circle_id, user_id):
+    db = get_db()
+    db.execute("DELETE FROM CircleRequests WHERE circleId = ? AND userId = ?", (circle_id, user_id))
+    db.commit()
+
+
+def get_join_requests(circle_id):
+    # People who asked to join with the code and wait for the owner
+    return get_db().execute(
+        "SELECT User.userId, User.firstName, User.lastName FROM CircleRequests"
+        " JOIN User USING (userId) WHERE circleId = ? AND invitedBy IS NULL ORDER BY time",
+        (circle_id,),
+    ).fetchall()
+
+
+def get_my_requests(user_id):
+    return get_db().execute(
+        "SELECT CircleRequests.circleId, Circle.name, CircleRequests.invitedBy,"
+        " User.firstName AS inviter FROM CircleRequests JOIN Circle USING (circleId)"
+        " LEFT JOIN User ON User.userId = CircleRequests.invitedBy"
+        " WHERE CircleRequests.userId = ? ORDER BY CircleRequests.time",
+        (user_id,),
+    ).fetchall()
 
 
 def get_circle_members(circle_id, viewer_id):

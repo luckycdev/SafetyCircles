@@ -28,6 +28,10 @@ While an SOS is on, the browser asks for the best GPS fix and sends a new locati
 
 To test texts with your own phone, put `DEMO_PHONE=+1...` in `backend/.env`. When the app starts it gives that number to the example user Vincent, so an SOS from John in the Family circle texts you.
 
+### Circles
+
+The **Manage** button next to the circle list opens the circle panel. Anyone can create a circle and becomes its owner. Other people get in two ways: with the circle's invite code (the owner has to approve them), or a member invites their account by email or phone number (they have to accept). Members can see who is in the circle, invite people and leave. The owner can also remove members, make a new invite code, rename the circle and delete it, which deletes its places and alerts too. The owner can't leave, only delete. Every step sends a notification. Older databases get the invite codes and the new table added on start, so the .db file does not need to be deleted.
+
 ### Technology Stack
 
 Backend: Python

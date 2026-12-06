@@ -19,8 +19,11 @@ const pickHint = document.getElementById('pick-hint');
 
 let picking = false;
 let draftSpot = null;
+let editingPlaceId = null;
+let loadedPlaces = [];
 let routesUserId = null;
 let loadedRoutes = [];
+let routesAreMine = false;
 
 
 async function showPanel(name) {
@@ -59,6 +62,8 @@ document.addEventListener('click', (e) => {
   const action = e.target.closest('[data-action]');
   const showRouteButton = e.target.closest('[data-show-route]');
   const deleteButton = e.target.closest('[data-delete-place]');
+  const editButton = e.target.closest('[data-edit-place]');
+  const deleteRouteButton = e.target.closest('[data-delete-route]');
   const demoButton = e.target.closest('[data-demo]');
   const circleButton = e.target.closest('[data-circle-action]');
 
@@ -73,6 +78,11 @@ document.addEventListener('click', (e) => {
     showRoute(Number(showRouteButton.dataset.showRoute));
   } else if (deleteButton) {
     deletePlace(Number(deleteButton.dataset.deletePlace));
+  } else if (editButton) {
+    const place = loadedPlaces.find((p) => p.placeId === Number(editButton.dataset.editPlace));
+    if (place) openPlaceForm(place);
+  } else if (deleteRouteButton) {
+    deleteRoute(Number(deleteRouteButton.dataset.deleteRoute));
   } else if (demoButton) {
     runDemo(demoButton.dataset.demo);
   } else if (circleButton) {
@@ -98,7 +108,27 @@ document.addEventListener('submit', (e) => {
   if (e.target.dataset.circleForm) circleForm(e.target);
 });
 
-document.addEventListener('change', (e) => {
+// Changing the address of a place being edited means the old spot is no longer right
+document.addEventListener('input', (e) => {
+  const inPlaceForm = e.target.form && e.target.form.id === 'place-form';
+
+  if (inPlaceForm && e.target.name === 'address' && editingPlaceId !== null && draftSpot) {
+    draftSpot = null;
+    draftLayer.clearLayers();
+    document.getElementById('place-spot').textContent =
+      'Spot cleared. Press Find address, or pick a spot on the map.';
+  }
+});
+
+document.addEventListener('change', async (e) => {
+  if (e.target.dataset.circleMute) {
+    const res = await send('/api/circles/' + e.target.dataset.circleMute + '/mute', {
+      muted: e.target.checked
+    });
+    if (!res.ok) e.target.checked = !e.target.checked;
+    return;
+  }
+
   if (e.target.id === 'manage-circle-select') {
     managedCircleId = Number(e.target.value);
     loadCircles(document.getElementById('circles-panel'));
@@ -219,13 +249,30 @@ async function loadNotifications(panel) {
   }
 
   list.innerHTML = data.items.map((n) => `
-    <div class="list-item">
+    <div class="list-item${n.read ? '' : ' unread'}">
       <div>
         ${escapeHTML(n.message)}<br>
         <span class="muted">${timeAgo(n.time)}</span>
       </div>
     </div>
   `).join('');
+
+  // Showing them counts as reading them
+  if (data.unread > 0) {
+    await send('/api/notifications/read', {});
+    showUnread(0);
+  }
+}
+
+async function clearNotifications() {
+  if (!confirm('Delete all your notifications?')) return;
+
+  const res = await send('/api/notifications', undefined, 'DELETE');
+
+  if (res.ok) {
+    showUnread(0);
+    loadNotifications(document.getElementById('notifications-panel'));
+  }
 }
 
 
@@ -233,6 +280,8 @@ async function loadNotifications(panel) {
 async function loadPlaces(panel) {
   const places = await getJSON('/api/places');
   const list = panel.querySelector('#place-list');
+
+  loadedPlaces = places;
 
   if (places.length === 0) {
     list.innerHTML = '<p class="muted">No places yet.</p>';
@@ -245,7 +294,10 @@ async function loadPlaces(panel) {
             ${escapeHTML(p.circleName)}, ${Math.round(p.radius)} m${p.address ? ', ' + escapeHTML(p.address) : ''}
           </span>
         </div>
-        ${p.canDelete ? `<button type="button" class="small-button" data-delete-place="${p.placeId}">Delete</button>` : ''}
+        ${p.canDelete ? `<div class="button-row">
+          <button type="button" class="small-button" data-edit-place="${p.placeId}">Edit</button>
+          <button type="button" class="small-button" data-delete-place="${p.placeId}">Delete</button>
+        </div>` : ''}
       </div>
     `).join('');
   }
@@ -258,7 +310,8 @@ function showPlaceView(view) {
   document.getElementById('place-form').classList.toggle('hidden', view !== 'form');
 }
 
-function openPlaceForm() {
+// With a place it edits that place, without one it makes a new place
+function openPlaceForm(place) {
   const form = document.getElementById('place-form');
 
   form.reset();
@@ -269,6 +322,17 @@ function openPlaceForm() {
   draftLayer.clearLayers();
   document.getElementById('place-spot').textContent = 'No spot chosen yet.';
   document.getElementById('place-error').textContent = '';
+
+  editingPlaceId = place ? place.placeId : null;
+  form.elements.circleId.disabled = Boolean(place);  // a place stays in its circle
+
+  if (place) {
+    form.elements.circleId.value = place.circleId;
+    form.elements.name.value = place.name;
+    form.elements.radius.value = Math.round(place.radius);
+    form.elements.address.value = place.address || '';
+    setDraft(place.lat, place.lng);
+  }
 
   showPlaceView('form');
 }
@@ -361,14 +425,18 @@ async function savePlace(form) {
 
   const circleId = Number(form.elements.circleId.value);
 
-  const res = await send('/api/places', {
+  const place = {
     name: form.elements.name.value,
     circleId: circleId,
     radius: Number(form.elements.radius.value),
     address: form.elements.address.value,
     lat: draftSpot.lat,
     lng: draftSpot.lng
-  });
+  };
+
+  const res = editingPlaceId === null
+    ? await send('/api/places', place)
+    : await send('/api/places/' + editingPlaceId, place, 'PUT');
 
   if (!res.ok) {
     error.textContent = res.data.error || 'Could not save the place.';
@@ -378,6 +446,7 @@ async function savePlace(form) {
   const spot = draftSpot;
 
   draftSpot = null;
+  editingPlaceId = null;
   draftLayer.clearLayers();
 
   // Show the circle the place belongs to, with the new place on the map
@@ -437,6 +506,7 @@ async function logOut() {
 
 function runAction(action) {
   if (action === 'new-place') openPlaceForm();
+  if (action === 'clear-notifications') clearNotifications();
   if (action === 'cancel-place') showPanel('places');
   if (action === 'pick-place') startPicking();
   if (action === 'cancel-pick') stopPicking(true);
@@ -519,6 +589,12 @@ function circleHTML(circles, circle) {
     <p class="muted">Invite code</p>
     <div class="code-box">${escapeHTML(circle.code)}</div>
     ${circle.isOwner ? `<button type="button" class="small-button" data-circle-action="new-code" data-circle="${id}">Make a new code</button>` : ''}
+
+    <label class="check-row">
+      <input type="checkbox" data-circle-mute="${id}"${circle.muted ? ' checked' : ''} />
+      Mute arrival, battery and drive notifications from this circle
+    </label>
+    <p class="muted">SOS alerts always come through.</p>
 
     <h3>Members</h3>
   `;
@@ -665,6 +741,7 @@ async function loadRoutes(panel) {
   const list = panel.querySelector('#route-list');
 
   loadedRoutes = data.routes;
+  routesAreMine = data.mine;
   panel.querySelector('#routes-title').textContent = data.name + "'s route history";
 
   if (data.routes.length === 0) {
@@ -695,10 +772,24 @@ async function loadRoutes(panel) {
           <span class="muted">From: ${placeText(r.startAddress, r.start)}</span><br>
           <span class="muted">To: ${r.active ? 'still driving' : placeText(r.endAddress, r.end)}</span>
         </div>
-        <button type="button" class="small-button" data-show-route="${r.routeId}">Show</button>
+        <div class="button-row">
+          <button type="button" class="small-button" data-show-route="${r.routeId}">Show</button>
+          ${routesAreMine && !r.active ? `<button type="button" class="small-button" data-delete-route="${r.routeId}">Delete</button>` : ''}
+        </div>
       </div>
     `;
   }).join('');
+}
+
+async function deleteRoute(routeId) {
+  if (!confirm('Delete this drive? It disappears for your circle too.')) return;
+
+  const res = await send('/api/routes/' + routeId, undefined, 'DELETE');
+
+  if (res.ok) {
+    routeLayer.clearLayers();
+    await showPanel('routes');
+  }
 }
 
 // Draws a drive on the map, following the path that was saved

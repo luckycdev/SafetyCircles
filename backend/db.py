@@ -55,6 +55,15 @@ def init_db():
     columns = [row[1] for row in db.execute("PRAGMA table_info(Circle)")]
     if "inviteCode" not in columns:
         db.execute("ALTER TABLE Circle ADD COLUMN inviteCode VARCHAR(10)")
+    # Muting a circle's notifications
+    columns = [row[1] for row in db.execute("PRAGMA table_info(CircleMembers)")]
+    if "muted" not in columns:
+        db.execute("ALTER TABLE CircleMembers ADD COLUMN muted INT NOT NULL DEFAULT 0")
+    # Unread notifications. The ones that already exist count as read.
+    columns = [row[1] for row in db.execute("PRAGMA table_info(Notifications)")]
+    if "isRead" not in columns:
+        db.execute("ALTER TABLE Notifications ADD COLUMN isRead INT NOT NULL DEFAULT 0")
+        db.execute("UPDATE Notifications SET isRead = 1")
     if db.execute("SELECT COUNT(*) FROM User").fetchone()[0] == 0:
         add_example_data(db)
     lock_example_accounts(db)
@@ -245,6 +254,11 @@ def remove_member(circle_id, user_id):
     db = get_db()
     db.execute("DELETE FROM CircleMembers WHERE circleId = ? AND userId = ?", (circle_id, user_id))
     db.execute(
+        "DELETE FROM PlaceVisits WHERE userId = ? AND placeId IN"
+        " (SELECT placeId FROM Places WHERE circleId = ?)",
+        (user_id, circle_id),
+    )
+    db.execute(
         "UPDATE Alerts SET resolved = 1 WHERE circleId = ? AND userId = ?", (circle_id, user_id)
     )
     db.commit()
@@ -252,6 +266,10 @@ def remove_member(circle_id, user_id):
 
 def delete_circle(circle_id):
     db = get_db()
+    db.execute(
+        "DELETE FROM PlaceVisits WHERE placeId IN (SELECT placeId FROM Places WHERE circleId = ?)",
+        (circle_id,),
+    )
     for table in ("Places", "Alerts", "CircleMembers", "CircleRequests"):
         db.execute("DELETE FROM " + table + " WHERE circleId = ?", (circle_id,))
     db.execute("DELETE FROM Circle WHERE circleId = ?", (circle_id,))
@@ -385,14 +403,36 @@ def add_place(user_id, circle_id, name, address, lat, lng, radius):
     return cur.lastrowid
 
 
+# Only the person who made the place, or the circle's owner, can change or delete it.
+CAN_CHANGE_PLACE = (
+    "placeId = ? AND (userId = ? OR circleId IN (SELECT circleId FROM Circle WHERE ownerId = ?))"
+)
+
+
 def delete_place(place_id, user_id):
-    # Only the person who made the place, or the circle's owner, can delete it.
     db = get_db()
-    cur = db.execute(
-        "DELETE FROM Places WHERE placeId = ? AND (userId = ? OR circleId IN"
-        " (SELECT circleId FROM Circle WHERE ownerId = ?))",
+    db.execute(
+        "DELETE FROM PlaceVisits WHERE placeId IN (SELECT placeId FROM Places WHERE "
+        + CAN_CHANGE_PLACE + ")",
         (place_id, user_id, user_id),
     )
+    cur = db.execute(
+        "DELETE FROM Places WHERE " + CAN_CHANGE_PLACE, (place_id, user_id, user_id)
+    )
+    db.commit()
+    return cur.rowcount > 0
+
+
+def update_place(place_id, user_id, name, address, lat, lng, radius):
+    db = get_db()
+    cur = db.execute(
+        "UPDATE Places SET name = ?, address = ?, latitude = ?, longitude = ?, radius = ?"
+        " WHERE " + CAN_CHANGE_PLACE,
+        (name, address, lat, lng, radius, place_id, user_id, user_id),
+    )
+    if cur.rowcount > 0:
+        # It may have moved, so nobody is inside it until their next update says so
+        db.execute("DELETE FROM PlaceVisits WHERE placeId = ?", (place_id,))
     db.commit()
     return cur.rowcount > 0
 
@@ -477,7 +517,7 @@ def get_alerts(circle_id):
 def get_notifications(user_id, after=None):
     if after is None:
         return get_db().execute(
-            "SELECT * FROM Notifications WHERE userId = ? ORDER BY notificationId DESC LIMIT 30",
+            "SELECT * FROM Notifications WHERE userId = ? ORDER BY notificationId DESC LIMIT 50",
             (user_id,),
         ).fetchall()
     return get_db().execute(
@@ -485,6 +525,24 @@ def get_notifications(user_id, after=None):
         " ORDER BY notificationId",
         (user_id, after),
     ).fetchall()
+
+
+def count_unread_notifications(user_id):
+    return get_db().execute(
+        "SELECT COUNT(*) FROM Notifications WHERE userId = ? AND isRead = 0", (user_id,)
+    ).fetchone()[0]
+
+
+def mark_notifications_read(user_id):
+    db = get_db()
+    db.execute("UPDATE Notifications SET isRead = 1 WHERE userId = ?", (user_id,))
+    db.commit()
+
+
+def clear_notifications(user_id):
+    db = get_db()
+    db.execute("DELETE FROM Notifications WHERE userId = ?", (user_id,))
+    db.commit()
 
 
 def get_last_notification_id(user_id):
@@ -498,6 +556,33 @@ def get_routes(user_id):
     return get_db().execute(
         "SELECT * FROM Routes WHERE userId = ? ORDER BY startTime DESC", (user_id,)
     ).fetchall()
+
+
+def delete_route(route_id, user_id):
+    # Only your own finished drives. The path points go with it.
+    db = get_db()
+    cur = db.execute(
+        "DELETE FROM Routes WHERE routeId = ? AND userId = ? AND finished = 1",
+        (route_id, user_id),
+    )
+    db.commit()
+    return cur.rowcount > 0
+
+
+def get_muted_circle_ids(user_id):
+    rows = get_db().execute(
+        "SELECT circleId FROM CircleMembers WHERE userId = ? AND muted = 1", (user_id,)
+    ).fetchall()
+    return [r["circleId"] for r in rows]
+
+
+def set_circle_muted(circle_id, user_id, muted):
+    db = get_db()
+    db.execute(
+        "UPDATE CircleMembers SET muted = ? WHERE circleId = ? AND userId = ?",
+        (1 if muted else 0, circle_id, user_id),
+    )
+    db.commit()
 
 
 def get_route(route_id):

@@ -17,6 +17,8 @@ MIN_DRIVE_MILES = 0.1
 ROUTE_DAYS = 60       # drives older than this are deleted
 POINT_METERS = 15     # a path point is saved after moving this far
 LOW_BATTERY = 20
+NOTIFICATION_DAYS = 30  # notifications older than this are deleted
+PLACE_BUFFER = 30     # meters past a place's edge before someone counts as gone
 WEATHER_EVERY = 600   # seconds between weather checks for one person
 
 
@@ -57,9 +59,12 @@ def only_if_on(db, user_ids, setting):
     return [r["userId"] for r in rows]
 
 
-def circle_member_ids(db, circle_id, except_id):
+def circle_member_ids(db, circle_id, except_id, skip_muted=False):
+    # skip_muted leaves out people who muted this circle's notifications.
+    # An SOS never skips anyone.
     rows = db.execute(
-        "SELECT userId FROM CircleMembers WHERE circleId = ? AND userId != ?",
+        "SELECT userId FROM CircleMembers WHERE circleId = ? AND userId != ?"
+        + (" AND muted = 0" if skip_muted else ""),
         (circle_id, except_id),
     ).fetchall()
     return [r["userId"] for r in rows]
@@ -75,9 +80,11 @@ def circle_phones(db, circle_id, except_id):
 
 
 def circle_mate_ids(db, user_id):
+    # People who share a circle with this user and have not muted it.
+    # Someone in two shared circles only needs one of them unmuted.
     rows = db.execute(
         "SELECT DISTINCT b.userId FROM CircleMembers a JOIN CircleMembers b"
-        " ON a.circleId = b.circleId WHERE a.userId = ? AND b.userId != ?",
+        " ON a.circleId = b.circleId WHERE a.userId = ? AND b.userId != ? AND b.muted = 0",
         (user_id, user_id),
     ).fetchall()
     return [r["userId"] for r in rows]
@@ -116,14 +123,40 @@ def check_places(db, user, lat, lng):
         (user["userId"],),
     ).fetchall()
     for place in places:
-        was_in = meters_between(
-            user["lastLatitude"], user["lastLongitude"], place["latitude"], place["longitude"]
-        ) <= place["radius"]
-        is_in = meters_between(lat, lng, place["latitude"], place["longitude"]) <= place["radius"]
-        if was_in == is_in:
+        distance = meters_between(lat, lng, place["latitude"], place["longitude"])
+        visit = db.execute(
+            "SELECT inside FROM PlaceVisits WHERE placeId = ? AND userId = ?",
+            (place["placeId"], user["userId"]),
+        ).fetchone()
+
+        if visit is not None:
+            inside = bool(visit["inside"])
+        else:
+            # First time for this place, so start from where they were before
+            inside = meters_between(
+                user["lastLatitude"], user["lastLongitude"], place["latitude"], place["longitude"]
+            ) <= place["radius"]
+
+        # Coming in counts at the edge, going out only counts a little past it,
+        # so a GPS that wobbles at the edge doesn't keep sending alerts.
+        leave_at = place["radius"] + max(PLACE_BUFFER, place["radius"] * 0.25)
+        if inside and distance > leave_at:
+            now_inside = False
+        elif not inside and distance <= place["radius"]:
+            now_inside = True
+        else:
+            now_inside = inside
+
+        if visit is None or now_inside != inside:
+            db.execute(
+                "INSERT OR REPLACE INTO PlaceVisits (placeId, userId, inside) VALUES (?, ?, ?)",
+                (place["placeId"], user["userId"], int(now_inside)),
+            )
+        if now_inside == inside:
             continue
-        verb = "arrived at" if is_in else "left"
-        others = circle_member_ids(db, place["circleId"], user["userId"])
+
+        verb = "arrived at" if now_inside else "left"
+        others = circle_member_ids(db, place["circleId"], user["userId"], skip_muted=True)
         notify(
             db,
             only_if_on(db, others, "arrivalNotifications"),
@@ -234,6 +267,10 @@ def delete_old_routes(db):
     # The path points are deleted along with their route.
     cutoff = datetime.now(timezone.utc) - timedelta(days=ROUTE_DAYS)
     db.execute("DELETE FROM Routes WHERE startTime < ?", (cutoff.isoformat(timespec="seconds"),))
+    # Old notifications and place states of places that are gone
+    old = datetime.now(timezone.utc) - timedelta(days=NOTIFICATION_DAYS)
+    db.execute("DELETE FROM Notifications WHERE time < ?", (old.isoformat(timespec="seconds"),))
+    db.execute("DELETE FROM PlaceVisits WHERE placeId NOT IN (SELECT placeId FROM Places)")
     db.commit()
 
 

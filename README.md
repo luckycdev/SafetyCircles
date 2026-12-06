@@ -71,6 +71,14 @@ Display user location on an interactive map.
 
 Manage location-sharing and notification settings.
 
+Notifications show an unread count, can be cleared, and are deleted after 30 days.
+
+Places can be edited as well as created. Arrival and departure alerts wait until someone is a little past a place's edge before saying they left, so a jumpy GPS doesn't repeat them.
+
+Any circle can be muted for yourself (arrivals, low battery, drives). SOS alerts always come through.
+
+You can delete your own finished drives from your route history.
+
 ### Development Goals
 
 Set up the Python Flask backend.

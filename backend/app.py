@@ -371,10 +371,12 @@ def forbidden(error):
 def manage():
     # Everything the Manage circle panel shows
     me = session["userId"]
+    muted = db.get_muted_circle_ids(me)
     circles = []
     for c in db.get_my_circles(me):
         owner = c["ownerId"] == me
         circles.append({
+            "muted": c["circleId"] in muted,
             "circleId": c["circleId"],
             "name": c["name"],
             "code": c["inviteCode"],
@@ -503,6 +505,16 @@ def rename_circle(circle_id):
         return fail("Give the circle a name of up to 50 characters.")
     db.rename_circle(circle_id, name)
     return jsonify({"done": True})
+
+
+@app.route("/api/circles/<int:circle_id>/mute", methods=["POST"])
+def mute_circle(circle_id):
+    # Anyone in the circle can mute it for themselves. SOS alerts still come through.
+    if db.get_circle(circle_id, session["userId"]) is None:
+        abort(404)
+    muted = bool((request.get_json(silent=True) or {}).get("muted"))
+    db.set_circle_muted(circle_id, session["userId"], muted)
+    return jsonify({"muted": muted})
 
 
 @app.route("/api/circles/<int:circle_id>/code", methods=["POST"])
@@ -669,28 +681,46 @@ def places():
                 "radius": p["radius"],
                 "circleId": p["circleId"],
                 "circleName": p["circleName"],
+                "lat": p["latitude"],
+                "lng": p["longitude"],
                 "canDelete": me in (p["userId"], p["ownerId"]),
             }
             for p in db.get_user_places(me)
         ])
 
     data = request.get_json(silent=True) or {}
+    fields, problem = read_place(data)
+    if problem:
+        return fail(problem)
+    if db.get_circle(data.get("circleId"), me) is None:
+        return fail("Pick one of your circles.")
+    place_id = db.add_place(me, data["circleId"], *fields)
+    return jsonify({"placeId": place_id})
+
+
+def read_place(data):
+    # The name, address, spot and radius of a place, or a message about what is wrong
     name = str(data.get("name") or "").strip()
     coords = read_coordinates(data)
     radius = read_number(data.get("radius"))
     if not name or len(name) > 50:
-        return fail("Give the place a name (50 characters or fewer).")
+        return None, "Give the place a name (50 characters or fewer)."
     if coords is None:
-        return fail("Choose a spot on the map first.")
+        return None, "Choose a spot on the map first."
     if radius is None or not 25 <= radius <= 5000:
-        return fail("The radius must be between 25 and 5000 meters.")
-    if db.get_circle(data.get("circleId"), me) is None:
-        return fail("Pick one of your circles.")
-    place_id = db.add_place(
-        me, data["circleId"], name, str(data.get("address") or "").strip()[:255],
-        coords[0], coords[1], radius,
-    )
-    return jsonify({"placeId": place_id})
+        return None, "The radius must be between 25 and 5000 meters."
+    address = str(data.get("address") or "").strip()[:255]
+    return (name, address, coords[0], coords[1], radius), None
+
+
+@app.route("/api/places/<int:place_id>", methods=["PUT"])
+def edit_place(place_id):
+    fields, problem = read_place(request.get_json(silent=True) or {})
+    if problem:
+        return fail(problem)
+    if not db.update_place(place_id, session["userId"], *fields):
+        abort(404)
+    return jsonify({"saved": True})
 
 
 @app.route("/api/places/<int:place_id>", methods=["DELETE"])
@@ -767,11 +797,25 @@ def notifications():
     items = db.get_notifications(me, request.args.get("after", type=int))
     return jsonify({
         "items": [
-            {"id": n["notificationId"], "type": n["type"], "message": n["message"], "time": n["time"]}
+            {"id": n["notificationId"], "type": n["type"], "message": n["message"],
+             "time": n["time"], "read": bool(n["isRead"])}
             for n in items
         ],
         "lastId": db.get_last_notification_id(me),
+        "unread": db.count_unread_notifications(me),
     })
+
+
+@app.route("/api/notifications/read", methods=["POST"])
+def read_notifications():
+    db.mark_notifications_read(session["userId"])
+    return jsonify({"done": True})
+
+
+@app.route("/api/notifications", methods=["DELETE"])
+def clear_notifications():
+    db.clear_notifications(session["userId"])
+    return jsonify({"done": True})
 
 
 @app.route("/api/users/<int:user_id>/routes")
@@ -784,6 +828,7 @@ def routes(user_id):
     person = db.get_user(user_id)
     return jsonify({
         "name": person["firstName"],
+        "mine": user_id == me,
         "routes": [
             {
                 "routeId": r["routeId"],
@@ -800,6 +845,13 @@ def routes(user_id):
             for r in db.get_routes(user_id)
         ],
     })
+
+
+@app.route("/api/routes/<int:route_id>", methods=["DELETE"])
+def delete_route(route_id):
+    if not db.delete_route(route_id, session["userId"]):
+        abort(404)
+    return jsonify({"deleted": True})
 
 
 @app.route("/api/routes/<int:route_id>")

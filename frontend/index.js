@@ -323,7 +323,23 @@ async function pollNotifications() {
   if (!first) data.items.forEach((n) => showToast(n.message, n.type));
 
   lastNotificationId = data.lastId;
+  showUnread(data.unread);
+
+  // The list updates by itself while it is open
+  const listOpen = !document.getElementById('notifications-panel').classList.contains('hidden');
+  if (listOpen && !first && data.items.length > 0) {
+    loadNotifications(document.getElementById('notifications-panel')).catch(() => {});
+  }
+
   await syncSosBanners().catch(() => {});
+}
+
+// The number of unread notifications next to Settings
+function showUnread(count) {
+  document.querySelectorAll('.unread-badge').forEach((badge) => {
+    badge.textContent = count > 9 ? '9+' : count;
+    badge.classList.toggle('hidden', count === 0);
+  });
 }
 
 

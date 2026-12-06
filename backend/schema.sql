@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS Circle (
 CREATE TABLE IF NOT EXISTS CircleMembers (
   circleId INTEGER NOT NULL REFERENCES Circle(circleId),
   userId INTEGER NOT NULL REFERENCES User(userId),
+  muted INT NOT NULL DEFAULT 0,
   PRIMARY KEY (circleId, userId)
 );
 
@@ -49,6 +50,15 @@ CREATE TABLE IF NOT EXISTS Places (
   latitude DECIMAL(10,7) NOT NULL,
   longitude DECIMAL(10,7) NOT NULL,
   radius DECIMAL(10,5) NOT NULL
+);
+
+-- Whether a person is inside a place right now, so a jumpy GPS at the edge
+-- doesn't send "arrived" and "left" over and over.
+CREATE TABLE IF NOT EXISTS PlaceVisits (
+  placeId INTEGER NOT NULL,
+  userId INTEGER NOT NULL,
+  inside INT NOT NULL,
+  PRIMARY KEY (placeId, userId)
 );
 
 CREATE TABLE IF NOT EXISTS Alerts (
@@ -88,6 +98,7 @@ CREATE TABLE IF NOT EXISTS Notifications (
   message VARCHAR(255) NOT NULL,
   time DATETIME NOT NULL,
   uniqueKey VARCHAR(255),
+  isRead INT NOT NULL DEFAULT 0,
   UNIQUE (userId, uniqueKey)
 );
 

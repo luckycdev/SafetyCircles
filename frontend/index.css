@@ -629,3 +629,30 @@ select {
     padding: 10px 15px;
   }
 }
+
+.badge {
+  display: inline-block;
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 9px;
+  background: #e32636;
+  color: white;
+  font-size: 12px;
+  text-align: center;
+}
+
+.badge.hidden {
+  display: none;
+}
+
+.list-item.unread {
+  background: #fff6e0;
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: 14px;
+}

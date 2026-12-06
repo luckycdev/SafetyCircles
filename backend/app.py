@@ -1,3 +1,5 @@
+import hashlib
+import math
 import re
 import secrets
 import time
@@ -5,13 +7,14 @@ from datetime import timedelta
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, request, session, send_from_directory
+from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import db
 import demo
 import sms
 import tracking
-from config import COOKIE_SECURE, DEMO_LOGIN, EXAMPLE_USER_ID, HOST, PORT, SECRET_KEY
+from config import COOKIE_SECURE, DEBUG, DEMO_LOGIN, EXAMPLE_USER_ID, HOST, PORT, SECRET_KEY
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 PANELS = ("places", "settings", "account", "notifications", "routes", "circles")
@@ -23,6 +26,8 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=COOKIE_SECURE,
     PERMANENT_SESSION_LIFETIME=timedelta(days=14),
+    # Nobody needs to send more than a small JSON body
+    MAX_CONTENT_LENGTH=64 * 1024,
 )
 app.teardown_appcontext(db.close_db)
 
@@ -41,8 +46,22 @@ FAILED_LOGINS = {}
 MAX_FAILS = 8
 FAIL_WINDOW = 300
 
+# Accounts made per address, so nobody can fill the database with fake ones
+NEW_ACCOUNTS = {}
+MAX_NEW_ACCOUNTS = 5
+
 # So nobody can use the SOS button to spam their circle with texts
 MAX_SOS_PER_HOUR = 5
+
+
+@app.before_request
+def same_site_only():
+    # A form on another website must not be able to act as a logged in user.
+    # Browsers say where a request came from, so refuse other sites.
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        origin = request.headers.get("Origin")
+        if origin is not None and origin.rstrip("/") != request.host_url.rstrip("/"):
+            return fail("Request blocked.", 403)
 
 
 @app.before_request
@@ -54,23 +73,65 @@ def require_login():
         return fail("Please log in.", 401)
 
 
+# What the browser may load. Scripts only come from this site and Leaflet.
+CSP = "; ".join([
+    "default-src 'self'",
+    "script-src 'self' https://unpkg.com",
+    "style-src 'self' 'unsafe-inline' https://unpkg.com",
+    "img-src 'self' data: https://*.tile.openstreetmap.org https://unpkg.com",
+    "connect-src 'self' https://nominatim.openstreetmap.org",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+])
+
+
 @app.after_request
-def no_caching(response):
+def safe_headers(response):
+    response.headers["Content-Security-Policy"] = CSP
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(self), camera=(), microphone=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    if COOKIE_SECURE:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
     # Pages and data for one person should never be kept by the browser
     if request.path == "/" or request.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
     return response
 
 
+@app.errorhandler(Exception)
+def handle_error(error):
+    # Never show a stack trace or file path to the person using the site
+    if isinstance(error, HTTPException):
+        if request.path.startswith("/api/"):
+            return fail(error.name, error.code)
+        return error
+    app.logger.exception("Unexpected error")
+    return fail("Something went wrong.", 500)
+
+
+def password_stamp(user):
+    # Changes whenever the password changes, so old logins stop working
+    return hashlib.sha256(user["passwordHash"].encode()).hexdigest()[:16]
+
+
 def logged_in_user():
     if "userId" not in session:
         return None
-    return db.get_user(session["userId"])
+    user = db.get_user(session["userId"])
+    if user is None or session.get("stamp") != password_stamp(user):
+        return None
+    return user
 
 
 def start_session(user_id):
     session.clear()
     session["userId"] = user_id
+    session["stamp"] = password_stamp(db.get_user(user_id))
     session.permanent = True
 
 
@@ -134,6 +195,12 @@ def register():
         return fail("The password needs at least 8 characters.")
     if len(password) > 128:
         return fail("The password can be at most 128 characters.")
+
+    now = time.time()
+    recent = [t for t in NEW_ACCOUNTS.get(request.remote_addr, []) if now - t < 3600]
+    if len(recent) >= MAX_NEW_ACCOUNTS:
+        return fail("Too many new accounts from this address. Try again later.", 429)
+    NEW_ACCOUNTS[request.remote_addr] = recent + [now]
 
     # A new account starts with no circles. The example circles belong to the demo.
     user_id = db.add_user(first, last, email, phone, password)
@@ -493,9 +560,11 @@ def read_coordinates(data):
 
 def read_number(value):
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
+    # nan and infinity would break the math later
+    return number if math.isfinite(number) else None
 
 
 @app.route("/api/location", methods=["POST"])
@@ -642,13 +711,18 @@ def account():
         last = str(data.get("lastName") or "").strip()
         email = str(data.get("email") or "").strip().lower()
         phone = str(data.get("phoneNumber") or "").strip()
-        if not first or not last:
+        if not first or not last or len(first) > 50 or len(last) > 50:
             return fail("Enter a first and last name.")
         if not valid_email(email):
             return fail("Enter a valid email address.")
         phone = sms.clean_number(phone)
         if phone is None:
             return fail("Enter a valid phone number, so your circle can text you in an emergency.")
+        # Changing the email takes over the login, so it needs the password
+        if email != me["email"]:
+            if not check_password_hash(me["passwordHash"], str(data.get("password") or "")[:128]):
+                FAILED_LOGINS.setdefault(request.remote_addr, []).append(time.time())
+                return fail("Enter your current password to change your email.", 403)
         other = db.get_user_by_email(email)
         if other is not None and other["userId"] != me["userId"]:
             return fail("That email is already used by another account.", 409)
@@ -668,8 +742,12 @@ def password():
     me = db.get_user(session["userId"])
     if is_demo_account(me):
         return fail("The demo account can't be changed. Create your own account.", 403)
+    wait = wait_seconds()
+    if wait:
+        return fail("Too many wrong passwords. Try again in %d seconds." % wait, 429)
     data = request.get_json(silent=True) or {}
-    if not check_password_hash(me["passwordHash"], str(data.get("current") or "")):
+    if not check_password_hash(me["passwordHash"], str(data.get("current") or "")[:128]):
+        FAILED_LOGINS.setdefault(request.remote_addr, []).append(time.time())
         return fail("Your current password is wrong.", 403)
     new_password = str(data.get("new") or "")
     if len(new_password) < 8:
@@ -677,6 +755,8 @@ def password():
     if len(new_password) > 128:
         return fail("The new password can be at most 128 characters.")
     db.set_password(me["userId"], new_password)
+    # Other logged in devices are signed out, this one stays signed in
+    session["stamp"] = password_stamp(db.get_user(me["userId"]))
     return jsonify({"changed": True})
 
 
@@ -754,4 +834,10 @@ if __name__ == "__main__":
     demo.add_example_routes(conn)
     tracking.delete_old_routes(conn)
     conn.close()
-    app.run(host=HOST, port=PORT, debug=True)
+    if DEBUG:
+        print("Debug mode is on. Never use it on a network other people can reach.")
+    if HOST != "127.0.0.1" and not COOKIE_SECURE:
+        print("Warning: the site is open to your network over plain HTTP.")
+    if DEMO_LOGIN and not DEBUG:
+        print("Note: DEMO_LOGIN is on, set it to False in config.py before a real deployment.")
+    app.run(host=HOST, port=PORT, debug=DEBUG)

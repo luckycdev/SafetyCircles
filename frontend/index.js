@@ -41,9 +41,13 @@ async function send(url, data, method = 'POST') {
 }
 
 function escapeHTML(text) {
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
+  // Also escapes quotes, so it is safe inside attributes like value="..."
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function timeAgo(iso) {
@@ -116,7 +120,7 @@ function pin(name, color, speed, paused, sos) {
 
   return L.divIcon({
     className: '',
-    html: `<div class="pin"><span>${escapeHTML(name)}</span>${drive}<i style="background:${sos ? 'red' : paused ? 'gray' : color}"></i></div>`,
+    html: `<div class="pin"><span>${escapeHTML(name)}</span>${drive}<i style="background:${sos ? 'red' : paused ? 'gray' : escapeHTML(color)}"></i></div>`,
     iconSize: [120, height],
     iconAnchor: [60, height - 2],
     popupAnchor: [0, -height]

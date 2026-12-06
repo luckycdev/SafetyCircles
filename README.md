@@ -32,6 +32,19 @@ To test texts with your own phone, put `DEMO_PHONE=+1...` in `backend/.env`. Whe
 
 The **Manage** button next to the circle list opens the circle panel. Anyone can create a circle and becomes its owner. Other people get in two ways: with the circle's invite code (the owner has to approve them), or a member invites their account by email or phone number (they have to accept). Members can see who is in the circle, invite people and leave. The owner can also remove members, make a new invite code, rename the circle and delete it, which deletes its places and alerts too. The owner can't leave, only delete. Every step sends a notification. Older databases get the invite codes and the new table added on start, so the .db file does not need to be deleted.
 
+### Security
+
+- Passwords are hashed, logins are rate limited, and changing your password signs out your other devices.
+- Changing your email needs your current password.
+- Requests from other websites are refused, and the site sends a Content Security Policy plus other safety headers.
+- All database queries use parameters, and everything shown on the page is escaped.
+- The site only listens on this computer by default. Settings go in `backend/.env`:
+  - `HOST=0.0.0.0` lets other devices on your network connect (only use this on a network you trust)
+  - `DEBUG=1` turns on the Flask debugger (only for development, never on a network)
+  - `COOKIE_SECURE=1` once the site is served over HTTPS
+- Before a real deployment: serve it over HTTPS, set `DEMO_LOGIN = False` in `config.py`, and use a real web server instead of `app.run`.
+- Run `pip install -r backend/requirements.txt` again, the Flask versions were updated for security fixes.
+
 ### Technology Stack
 
 Backend: Python

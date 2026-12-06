@@ -14,7 +14,7 @@ import tracking
 from config import COOKIE_SECURE, DEMO_LOGIN, EXAMPLE_USER_ID, HOST, PORT, SECRET_KEY
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
-PANELS = ("places", "settings", "account", "notifications", "routes")
+PANELS = ("places", "settings", "account", "notifications", "routes", "circles")
 
 app = Flask(__name__)
 app.secret_key = SECRET_KEY
@@ -273,6 +273,210 @@ def circle(circle_id):
             for a in alerts
         ],
     })
+
+
+def full_name(person):
+    return person["firstName"] + " " + person["lastName"]
+
+
+def circle_for_owner(circle_id):
+    # The circle if you are in it and own it, otherwise a 404 or 403 right away
+    found = db.get_circle(circle_id, session["userId"])
+    if found is None:
+        abort(404)
+    if found["ownerId"] != session["userId"]:
+        abort(403)
+    return found
+
+
+def circle_notify(user_ids, message):
+    conn = db.get_db()
+    tracking.notify(conn, user_ids, "circle", message)
+    conn.commit()
+
+
+@app.errorhandler(403)
+def forbidden(error):
+    return fail("Only the owner of the circle can do that.", 403)
+
+
+@app.route("/api/manage")
+def manage():
+    # Everything the Manage circle panel shows
+    me = session["userId"]
+    circles = []
+    for c in db.get_my_circles(me):
+        owner = c["ownerId"] == me
+        circles.append({
+            "circleId": c["circleId"],
+            "name": c["name"],
+            "code": c["inviteCode"],
+            "isOwner": owner,
+            "members": [
+                {"userId": p["userId"], "name": full_name(p),
+                 "isOwner": p["userId"] == c["ownerId"], "isYou": p["userId"] == me}
+                for p in db.get_circle_people(c["circleId"])
+            ],
+            "requests": [
+                {"userId": p["userId"], "name": full_name(p)}
+                for p in db.get_join_requests(c["circleId"])
+            ] if owner else [],
+        })
+
+    invites, waiting = [], []
+    for r in db.get_my_requests(me):
+        if r["invitedBy"] is None:
+            waiting.append({"circleId": r["circleId"], "name": r["name"]})
+        else:
+            invites.append({"circleId": r["circleId"], "name": r["name"], "from": r["inviter"]})
+    return jsonify({"circles": circles, "invites": invites, "waiting": waiting})
+
+
+@app.route("/api/circles", methods=["POST"])
+def create_circle():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()
+    if not name or len(name) > 50:
+        return fail("Give the circle a name of up to 50 characters.")
+    circle_id = db.create_circle(session["userId"], name)
+    return jsonify({"circleId": circle_id})
+
+
+@app.route("/api/circles/join", methods=["POST"])
+def join_circle():
+    data = request.get_json(silent=True) or {}
+    code = re.sub(r"[^A-Za-z0-9]", "", str(data.get("code") or "")).upper()
+    found = db.get_circle_by_code(code) if code else None
+    if found is None:
+        return fail("That code is not right.", 404)
+
+    me = db.get_user(session["userId"])
+    if db.get_circle(found["circleId"], me["userId"]):
+        return fail("You are already in that circle.", 409)
+
+    # Someone who was invited can just come in
+    pending = db.get_request(found["circleId"], me["userId"])
+    if pending and pending["invitedBy"] is not None:
+        db.add_member(found["circleId"], me["userId"])
+        return jsonify({"joined": True, "name": found["name"]})
+
+    db.add_request(found["circleId"], me["userId"], None)
+    circle_notify([found["ownerId"]], "%s wants to join %s." % (full_name(me), found["name"]))
+    return jsonify({"requested": True, "name": found["name"]})
+
+
+@app.route("/api/circles/<int:circle_id>/invite", methods=["POST"])
+def invite_to_circle(circle_id):
+    found = db.get_circle(circle_id, session["userId"])
+    if found is None:
+        abort(404)
+    me = db.get_user(session["userId"])
+
+    who = str((request.get_json(silent=True) or {}).get("who") or "").strip()
+    if "@" in who:
+        person = db.get_user_by_email(who.lower())
+    else:
+        number = sms.clean_number(who)
+        if number is None:
+            return fail("Enter an email address or a phone number.")
+        person = db.get_user_by_phone(number)
+
+    # The answer is the same whether or not the account exists, so this can't be
+    # used to find out who has an account
+    answer = jsonify({"message": "If that account exists, they now have an invite."})
+    if person is None or person["userId"] == me["userId"]:
+        return answer
+    if db.get_circle(circle_id, person["userId"]) or db.get_request(circle_id, person["userId"]):
+        return answer
+
+    db.add_request(circle_id, person["userId"], me["userId"])
+    circle_notify([person["userId"]], "%s invited you to join %s." % (full_name(me), found["name"]))
+    return answer
+
+
+@app.route("/api/circles/<int:circle_id>/requests/<int:user_id>", methods=["POST"])
+def answer_join_request(circle_id, user_id):
+    # The owner accepts or turns down someone who asked with the code
+    found = circle_for_owner(circle_id)
+    asked = db.get_request(circle_id, user_id)
+    if asked is None or asked["invitedBy"] is not None:
+        abort(404)
+
+    if (request.get_json(silent=True) or {}).get("accept"):
+        db.add_member(circle_id, user_id)
+        circle_notify([user_id], "You joined %s." % found["name"])
+    else:
+        db.delete_request(circle_id, user_id)
+        circle_notify([user_id], "Your request to join %s was turned down." % found["name"])
+    return jsonify({"done": True})
+
+
+@app.route("/api/invites/<int:circle_id>", methods=["POST"])
+def answer_invite(circle_id):
+    # You accept or turn down an invite from a member
+    me = db.get_user(session["userId"])
+    asked = db.get_request(circle_id, me["userId"])
+    if asked is None or asked["invitedBy"] is None:
+        abort(404)
+
+    if (request.get_json(silent=True) or {}).get("accept"):
+        db.add_member(circle_id, me["userId"])
+        found = db.get_circle(circle_id, me["userId"])
+        circle_notify([asked["invitedBy"]], "%s joined %s." % (full_name(me), found["name"]))
+    else:
+        db.delete_request(circle_id, me["userId"])
+    return jsonify({"done": True})
+
+
+@app.route("/api/circles/<int:circle_id>/rename", methods=["POST"])
+def rename_circle(circle_id):
+    circle_for_owner(circle_id)
+    name = str((request.get_json(silent=True) or {}).get("name") or "").strip()
+    if not name or len(name) > 50:
+        return fail("Give the circle a name of up to 50 characters.")
+    db.rename_circle(circle_id, name)
+    return jsonify({"done": True})
+
+
+@app.route("/api/circles/<int:circle_id>/code", methods=["POST"])
+def new_circle_code(circle_id):
+    circle_for_owner(circle_id)
+    db.change_invite_code(circle_id)
+    return jsonify({"done": True})
+
+
+@app.route("/api/circles/<int:circle_id>/members/<int:user_id>", methods=["DELETE"])
+def remove_circle_member(circle_id, user_id):
+    found = circle_for_owner(circle_id)
+    if user_id == found["ownerId"]:
+        return fail("The owner can't be removed. Delete the circle instead.")
+    if db.get_circle(circle_id, user_id) is None:
+        abort(404)
+    db.remove_member(circle_id, user_id)
+    circle_notify([user_id], "You were removed from %s." % found["name"])
+    return jsonify({"done": True})
+
+
+@app.route("/api/circles/<int:circle_id>/leave", methods=["POST"])
+def leave_circle(circle_id):
+    found = db.get_circle(circle_id, session["userId"])
+    if found is None:
+        abort(404)
+    if found["ownerId"] == session["userId"]:
+        return fail("The owner can't leave. Delete the circle instead.")
+    me = db.get_user(session["userId"])
+    db.remove_member(circle_id, me["userId"])
+    circle_notify([found["ownerId"]], "%s left %s." % (full_name(me), found["name"]))
+    return jsonify({"done": True})
+
+
+@app.route("/api/circles/<int:circle_id>", methods=["DELETE"])
+def delete_circle(circle_id):
+    found = circle_for_owner(circle_id)
+    others = tracking.circle_member_ids(db.get_db(), circle_id, session["userId"])
+    db.delete_circle(circle_id)
+    circle_notify(others, "%s was deleted by its owner." % found["name"])
+    return jsonify({"done": True})
 
 
 def read_coordinates(data):

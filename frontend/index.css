@@ -397,6 +397,16 @@ select {
   white-space: nowrap;
 }
 
+.code-box {
+  background: #f7f7f5;
+  border-radius: 10px;
+  padding: 10px;
+  text-align: center;
+  font-family: monospace;
+  font-size: 26px;
+  letter-spacing: 5px;
+}
+
 .pin b.sos {
   background: #e32636;
   border-color: #bd1726;

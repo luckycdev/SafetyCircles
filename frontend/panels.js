@@ -1,16 +1,17 @@
-// The Places, Settings, Account, Notifications and Routes panels
+// The Places, Settings, Account, Notifications, Routes and Manage circle panels
 const tabs = document.querySelectorAll('.tabs button');
 const panels = document.querySelectorAll('.floating-panel');
 
 // Panels opened from another panel keep that panel's tab highlighted
-const parentTab = { account: 'settings', notifications: 'settings', routes: 'map' };
+const parentTab = { account: 'settings', notifications: 'settings', routes: 'map', circles: 'map' };
 
 const panelLoaders = {
   places: loadPlaces,
   settings: loadSettings,
   account: loadAccount,
   notifications: loadNotifications,
-  routes: loadRoutes
+  routes: loadRoutes,
+  circles: openCircles
 };
 
 const draftLayer = L.layerGroup().addTo(map);
@@ -59,6 +60,7 @@ document.addEventListener('click', (e) => {
   const showRouteButton = e.target.closest('[data-show-route]');
   const deleteButton = e.target.closest('[data-delete-place]');
   const demoButton = e.target.closest('[data-demo]');
+  const circleButton = e.target.closest('[data-circle-action]');
 
   if (open) {
     e.preventDefault();
@@ -73,6 +75,8 @@ document.addEventListener('click', (e) => {
     deletePlace(Number(deleteButton.dataset.deletePlace));
   } else if (demoButton) {
     runDemo(demoButton.dataset.demo);
+  } else if (circleButton) {
+    circleAction(circleButton.dataset);
   }
 });
 
@@ -91,6 +95,14 @@ document.addEventListener('submit', (e) => {
   if (e.target.id === 'place-form') savePlace(e.target);
   if (e.target.id === 'account-form') saveAccount(e.target);
   if (e.target.id === 'password-form') savePassword(e.target);
+  if (e.target.dataset.circleForm) circleForm(e.target);
+});
+
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'manage-circle-select') {
+    managedCircleId = Number(e.target.value);
+    loadCircles(document.getElementById('circles-panel'));
+  }
 });
 
 
@@ -428,6 +440,204 @@ function runAction(action) {
   if (action === 'find-address') findAddress();
   if (action === 'log-out') logOut();
   if (action === 'enable-notifications') enableNotifications();
+}
+
+
+// Manage circle
+let managedCircleId = null;
+let circleMessage = '';
+
+// Opening the panel starts on the circle that is picked on the map
+function openCircles(panel) {
+  managedCircleId = Number(circleSelect.value) || null;
+  return loadCircles(panel);
+}
+
+async function loadCircles(panel) {
+  const data = await getJSON('/api/manage');
+  const message = circleMessage;
+  circleMessage = '';
+
+  // Shows the circle picked in this panel, or else the one on the map
+  const wanted = managedCircleId || Number(circleSelect.value);
+  const circle = data.circles.find((c) => c.circleId === wanted) || data.circles[0];
+  managedCircleId = circle ? circle.circleId : null;
+
+  let html = message ? `<p class="muted">${escapeHTML(message)}</p>` : '';
+
+  if (data.invites.length > 0) {
+    html += '<h3>Invites for you</h3>' + data.invites.map((i) => `
+      <div class="list-item">
+        <div>${escapeHTML(i.from)} invited you to <strong>${escapeHTML(i.name)}</strong></div>
+        <div class="button-row">
+          <button type="button" class="small-button" data-circle-action="accept-invite" data-circle="${i.circleId}">Accept</button>
+          <button type="button" class="small-button" data-circle-action="decline-invite" data-circle="${i.circleId}">Decline</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  if (circle) html += circleHTML(data.circles, circle);
+
+  html += `
+    <h3>Create a circle</h3>
+    <form class="form" data-circle-form="create">
+      <input type="text" name="name" maxlength="50" placeholder="Circle name" required />
+      <button type="submit" class="primary-button">Create circle</button>
+    </form>
+
+    <h3>Join a circle</h3>
+    <p class="muted">Ask a member for the invite code. The owner has to approve you.</p>
+    <form class="form" data-circle-form="join">
+      <input type="text" name="code" maxlength="12" placeholder="Invite code" required />
+      <button type="submit" class="primary-button">Ask to join</button>
+    </form>
+  `;
+
+  if (data.waiting.length > 0) {
+    html += '<p class="muted">Waiting for approval: ' +
+      data.waiting.map((w) => escapeHTML(w.name)).join(', ') + '</p>';
+  }
+
+  panel.querySelector('#circles-content').innerHTML = html;
+}
+
+// The members, code and controls of one circle
+function circleHTML(circles, circle) {
+  const id = circle.circleId;
+
+  let html = `
+    <label>Circle
+      <select id="manage-circle-select">
+        ${circles.map((c) => `<option value="${c.circleId}"${c.circleId === id ? ' selected' : ''}>${escapeHTML(c.name)}</option>`).join('')}
+      </select>
+    </label>
+
+    <p class="muted">Invite code</p>
+    <div class="code-box">${escapeHTML(circle.code)}</div>
+    ${circle.isOwner ? `<button type="button" class="small-button" data-circle-action="new-code" data-circle="${id}">Make a new code</button>` : ''}
+
+    <h3>Members</h3>
+  `;
+
+  html += circle.members.map((m) => `
+    <div class="list-item">
+      <div>${escapeHTML(m.name)} <span class="muted">${m.isOwner ? 'Owner' : ''}${m.isYou ? ' (you)' : ''}</span></div>
+      ${circle.isOwner && !m.isOwner
+        ? `<button type="button" class="small-button" data-circle-action="remove" data-circle="${id}" data-user="${m.userId}" data-name="${escapeHTML(m.name)}">Remove</button>`
+        : ''}
+    </div>
+  `).join('');
+
+  if (circle.requests.length > 0) {
+    html += '<h3>Asking to join</h3>' + circle.requests.map((r) => `
+      <div class="list-item">
+        <div>${escapeHTML(r.name)}</div>
+        <div class="button-row">
+          <button type="button" class="small-button" data-circle-action="accept-request" data-circle="${id}" data-user="${r.userId}">Accept</button>
+          <button type="button" class="small-button" data-circle-action="decline-request" data-circle="${id}" data-user="${r.userId}">Decline</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  html += `
+    <h3>Invite someone</h3>
+    <form class="form" data-circle-form="invite" data-circle="${id}">
+      <input type="text" name="who" placeholder="Their email or phone number" required />
+      <button type="submit" class="primary-button">Send invite</button>
+    </form>
+  `;
+
+  if (circle.isOwner) {
+    html += `
+      <h3>Circle settings</h3>
+      <form class="form" data-circle-form="rename" data-circle="${id}">
+        <input type="text" name="name" maxlength="50" value="${escapeHTML(circle.name)}" required />
+        <button type="submit" class="small-button">Rename</button>
+      </form>
+      <button type="button" class="danger-button" data-circle-action="delete" data-circle="${id}" data-name="${escapeHTML(circle.name)}">Delete circle</button>
+    `;
+  } else {
+    html += `<button type="button" class="danger-button" data-circle-action="leave" data-circle="${id}" data-name="${escapeHTML(circle.name)}">Leave circle</button>`;
+  }
+
+  return html;
+}
+
+// Shows what happened, then refreshes the panel and the map
+async function circlesChanged(res, note, selectId) {
+  circleMessage = res.ok ? note : (res.data.error || 'That did not work.');
+  await reloadCircles(selectId);
+  await loadCircles(document.getElementById('circles-panel'));
+}
+
+async function circleAction(button) {
+  const action = button.circleAction;
+  const url = '/api/circles/' + button.circle;
+
+  if (action === 'accept-invite' || action === 'decline-invite') {
+    const accept = action === 'accept-invite';
+    const res = await send('/api/invites/' + button.circle, { accept: accept });
+    circlesChanged(res, accept ? 'You joined the circle.' : 'Invite declined.');
+  }
+
+  if (action === 'accept-request' || action === 'decline-request') {
+    const accept = action === 'accept-request';
+    const res = await send(url + '/requests/' + button.user, { accept: accept });
+    circlesChanged(res, accept ? 'They are in the circle now.' : 'Request declined.');
+  }
+
+  if (action === 'new-code') {
+    const res = await send(url + '/code', {});
+    circlesChanged(res, 'The old code no longer works.');
+  }
+
+  if (action === 'remove' && confirm('Remove ' + button.name + ' from the circle?')) {
+    const res = await send(url + '/members/' + button.user, undefined, 'DELETE');
+    circlesChanged(res, button.name + ' was removed.');
+  }
+
+  if (action === 'leave' && confirm('Leave ' + button.name + '?')) {
+    const res = await send(url + '/leave', {});
+    managedCircleId = null;
+    circlesChanged(res, 'You left ' + button.name + '.');
+  }
+
+  if (action === 'delete' && confirm('Delete ' + button.name + '? Its places and alerts are deleted too.')) {
+    const res = await send(url, undefined, 'DELETE');
+    managedCircleId = null;
+    circlesChanged(res, button.name + ' was deleted.');
+  }
+}
+
+async function circleForm(form) {
+  const kind = form.dataset.circleForm;
+  const field = form.elements[0].value;
+
+  if (kind === 'create') {
+    const res = await send('/api/circles', { name: field });
+    managedCircleId = res.data.circleId || managedCircleId;
+    circlesChanged(res, 'Circle created.', res.data.circleId);
+  }
+
+  if (kind === 'join') {
+    const res = await send('/api/circles/join', { code: field });
+    const note = res.data.joined
+      ? 'You joined ' + res.data.name + '.'
+      : 'Request sent. The owner of ' + res.data.name + ' has to approve it.';
+    circlesChanged(res, note);
+  }
+
+  if (kind === 'invite') {
+    const res = await send('/api/circles/' + form.dataset.circle + '/invite', { who: field });
+    circlesChanged(res, res.data.message);
+  }
+
+  if (kind === 'rename') {
+    const res = await send('/api/circles/' + form.dataset.circle + '/rename', { name: field });
+    circlesChanged(res, 'Renamed.');
+  }
 }
 
 

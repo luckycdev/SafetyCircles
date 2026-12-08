@@ -6,6 +6,7 @@ import sys
 import time
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlparse
 
 from flask import Flask, abort, jsonify, request, session, send_from_directory
 from werkzeug.exceptions import HTTPException
@@ -33,7 +34,7 @@ app.teardown_appcontext(db.close_db)
 
 # These can be opened without being logged in. Everything else needs a login.
 PUBLIC_PATHS = (
-    "/", "/login.css", "/login.js",
+    "/", "/login.css", "/login.js", "/favicon.ico",
     "/api/login", "/api/register", "/api/logout",
 )
 
@@ -59,8 +60,10 @@ def same_site_only():
     # A form on another website must not be able to act as a logged in user.
     # Browsers say where a request came from, so refuse other sites.
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        # Only the site name is compared. The http or https part can be wrong when a
+        # proxy or Cloudflare sits in front, and it doesn't matter for this check.
         origin = request.headers.get("Origin")
-        if origin is not None and origin.rstrip("/") != request.host_url.rstrip("/"):
+        if origin is not None and urlparse(origin).netloc != request.host:
             return fail("Request blocked.", 403)
 
 
@@ -160,6 +163,12 @@ def index():
     if logged_in_user() is None:
         return send_from_directory(FRONTEND_DIR, "login.html")
     return send_from_directory(FRONTEND_DIR, "index.html")
+
+
+@app.route("/favicon.ico")
+def favicon():
+    # There is no icon, so say so quietly instead of filling the console with errors
+    return "", 204
 
 
 @app.route("/login.css")

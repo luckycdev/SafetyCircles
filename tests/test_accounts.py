@@ -155,3 +155,21 @@ def test_text_with_markup_stays_text(make_person):
     ann.post("/api/circles", {"name": name})
     # The server keeps it as plain text. The page escapes it when showing it.
     assert ann.json("/api/manage")["circles"][0]["name"] == name
+
+
+def test_origin_check_only_compares_the_site_name(make_person):
+    ann = make_person("Ann")
+    same_host = {"Origin": "https://localhost"}      # https in the browser, http at the app
+    other_host = {"Origin": "https://evil.example"}
+    assert ann.client.post("/api/circles", json={"name": "A"}, headers=same_host).status_code == 200
+    assert ann.client.post("/api/circles", json={"name": "B"}, headers=other_host).status_code == 403
+    # Behind nginx the name comes from the Host header
+    proxied = {"Origin": "https://safetycircles.example.org"}
+    visitor = site.app.test_client()
+    ok = visitor.post("/api/register", json=register_data("proxied@example.org"), headers=proxied,
+                      environ_overrides={"HTTP_HOST": "safetycircles.example.org"})
+    assert ok.status_code == 200
+
+
+def test_favicon_does_not_need_login():
+    assert site.app.test_client().get("/favicon.ico").status_code == 204

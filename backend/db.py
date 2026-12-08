@@ -4,10 +4,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import g
-from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.security import generate_password_hash
 
-import sms
-from config import DATABASE, DEMO_PHONE
+from config import DATABASE
 
 SCHEMA = Path(__file__).resolve().parent / "schema.sql"
 
@@ -25,7 +24,8 @@ def now():
 
 
 def connect():
-    db = sqlite3.connect(DATABASE)
+    # Waits a while for another request to finish writing instead of giving up
+    db = sqlite3.connect(DATABASE, timeout=15)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
     return db
@@ -45,6 +45,8 @@ def close_db(error=None):
 
 def init_db():
     db = connect()
+    # Lets reads and writes happen at the same time, which the web server needs
+    db.execute("PRAGMA journal_mode = WAL")
     db.executescript(SCHEMA.read_text())
     # Databases made before the address columns existed need them added
     columns = [row[1] for row in db.execute("PRAGMA table_info(Routes)")]
@@ -64,10 +66,6 @@ def init_db():
     if "isRead" not in columns:
         db.execute("ALTER TABLE Notifications ADD COLUMN isRead INT NOT NULL DEFAULT 0")
         db.execute("UPDATE Notifications SET isRead = 1")
-    if db.execute("SELECT COUNT(*) FROM User").fetchone()[0] == 0:
-        add_example_data(db)
-    lock_example_accounts(db)
-    set_demo_phone(db)
     fill_invite_codes(db)
     db.commit()
     db.close()
@@ -92,58 +90,6 @@ def fill_invite_codes(db):
             (new_invite_code(db), row["circleId"]),
         )
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS CircleInviteCode ON Circle(inviteCode)")
-
-
-def set_demo_phone(db):
-    # DEMO_PHONE from .env is Vincent's number, so SOS texts from John reach your phone
-    number = sms.clean_number(DEMO_PHONE)
-    if number:
-        db.execute("UPDATE User SET phoneNumber = ? WHERE email = 'vincent@example.com'", (number,))
-
-
-def lock_example_accounts(db):
-    # The example accounts are entered with the demo button, never with a password.
-    # Older databases gave them the password "password", so replace that.
-    for row in db.execute("SELECT userId, passwordHash FROM User WHERE email LIKE '%@example.com'").fetchall():
-        if check_password_hash(row["passwordHash"], "password"):
-            db.execute(
-                "UPDATE User SET passwordHash = ? WHERE userId = ?",
-                (generate_password_hash(secrets.token_hex(32)), row["userId"]),
-            )
-
-
-def add_example_data(db):
-    password = generate_password_hash(secrets.token_hex(32))
-    # John is the account you sign in as. His location comes from the browser.
-    people = [
-        ("John", "john@example.com", None, None, None),
-        ("Vincent", "vincent@example.com", 38.627, -90.1994, 85),
-        ("Jessica", "jessica@example.com", 38.5834, -90.4068, 70),
-        ("Victoria", "victoria@example.com", 38.6489, -90.3301, 55),
-    ]
-    ids = {}
-    for first, email, lat, lng, battery in people:
-        cur = db.execute(
-            "INSERT INTO User (firstName, lastName, email, phoneNumber, passwordHash,"
-            " lastLatitude, lastLongitude, lastUpdated, batteryLevel)"
-            " VALUES (?, 'Demo', ?, '', ?, ?, ?, ?, ?)",
-            (first, email, password, lat, lng, now() if lat is not None else None, battery),
-        )
-        ids[first] = cur.lastrowid
-
-    circles = {
-        "Family": ["John", "Vincent", "Jessica"],
-        "Friends": ["John", "Victoria"],
-    }
-    for name, members in circles.items():
-        circle_id = db.execute(
-            "INSERT INTO Circle (name, ownerId) VALUES (?, ?)", (name, ids["John"])
-        ).lastrowid
-        for member in members:
-            db.execute(
-                "INSERT INTO CircleMembers (circleId, userId) VALUES (?, ?)",
-                (circle_id, ids[member]),
-            )
 
 
 def get_user(user_id):
@@ -353,6 +299,40 @@ def set_setting(user_id, key, value):
         raise ValueError("Unknown setting: " + key)
     db = get_db()
     db.execute("UPDATE User SET " + key + " = ? WHERE userId = ?", (int(value), user_id))
+    db.commit()
+
+
+def get_all_users():
+    return get_db().execute(
+        "SELECT userId, firstName, lastName, email, phoneNumber FROM User ORDER BY userId"
+    ).fetchall()
+
+
+def delete_user(user_id):
+    # Removes the person and everything that belongs to them. A circle they own goes
+    # to another member, or is deleted if they were the only one in it.
+    db = get_db()
+    owned = db.execute("SELECT circleId FROM Circle WHERE ownerId = ?", (user_id,)).fetchall()
+    for circle in owned:
+        heir = db.execute(
+            "SELECT userId FROM CircleMembers WHERE circleId = ? AND userId != ? ORDER BY rowid LIMIT 1",
+            (circle["circleId"], user_id),
+        ).fetchone()
+        if heir is None:
+            delete_circle(circle["circleId"])
+        else:
+            db.execute(
+                "UPDATE Circle SET ownerId = ? WHERE circleId = ?", (heir["userId"], circle["circleId"])
+            )
+    # Places they made are deleted, so their state goes too
+    db.execute(
+        "DELETE FROM PlaceVisits WHERE userId = ? OR placeId IN (SELECT placeId FROM Places WHERE userId = ?)",
+        (user_id, user_id),
+    )
+    for table in ("Places", "Alerts", "Notifications", "Routes", "CircleMembers", "CircleRequests"):
+        db.execute("DELETE FROM " + table + " WHERE userId = ?", (user_id,))
+    db.execute("DELETE FROM CircleRequests WHERE invitedBy = ?", (user_id,))
+    db.execute("DELETE FROM User WHERE userId = ?", (user_id,))
     db.commit()
 
 

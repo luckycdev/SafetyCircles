@@ -73,8 +73,7 @@ input {
   font-weight: 400;
 }
 
-.main-button,
-.demo-button {
+.main-button {
   border: none;
   border-radius: 8px;
   padding: 11px;
@@ -86,33 +85,6 @@ input {
 .main-button {
   background: #111;
   color: white;
-}
-
-.demo {
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid #e5e5e2;
-  text-align: center;
-}
-
-.demo p {
-  margin: 0 0 8px;
-  font-size: 14px;
-  color: #555;
-}
-
-.demo-button {
-  width: 100%;
-  background: #eee;
-  color: #222;
-}
-
-.demo-button:hover {
-  background: #ddd;
-}
-
-.demo-button + .demo-button {
-  margin-top: 8px;
 }
 
 .error {

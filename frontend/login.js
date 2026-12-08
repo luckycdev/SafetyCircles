@@ -2,8 +2,6 @@ const loginForm = document.getElementById('login-form');
 const registerForm = document.getElementById('register-form');
 const showLogin = document.getElementById('show-login');
 const showRegister = document.getElementById('show-register');
-const demoButton = document.getElementById('demo-button');
-const demoVincentButton = document.getElementById('demo-vincent-button');
 
 function showForm(registering) {
   loginForm.classList.toggle('hidden', registering);
@@ -67,14 +65,4 @@ registerForm.addEventListener('submit', (e) => {
     phoneNumber: form.phoneNumber.value,
     password: form.password.value
   }, errorBox);
-});
-
-demoButton.addEventListener('click', () => {
-  submit('/api/login/demo', {}, loginForm.querySelector('.error'));
-  showForm(false);
-});
-
-demoVincentButton.addEventListener('click', () => {
-  submit('/api/login/demo', { user: 'vincent' }, loginForm.querySelector('.error'));
-  showForm(false);
 });

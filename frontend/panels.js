@@ -64,7 +64,6 @@ document.addEventListener('click', (e) => {
   const deleteButton = e.target.closest('[data-delete-place]');
   const editButton = e.target.closest('[data-edit-place]');
   const deleteRouteButton = e.target.closest('[data-delete-route]');
-  const demoButton = e.target.closest('[data-demo]');
   const circleButton = e.target.closest('[data-circle-action]');
 
   if (open) {
@@ -83,8 +82,6 @@ document.addEventListener('click', (e) => {
     if (place) openPlaceForm(place);
   } else if (deleteRouteButton) {
     deleteRoute(Number(deleteRouteButton.dataset.deleteRoute));
-  } else if (demoButton) {
-    runDemo(demoButton.dataset.demo);
   } else if (circleButton) {
     circleAction(circleButton.dataset);
   }
@@ -145,9 +142,6 @@ async function loadSettings(panel) {
   });
 
   showNotificationState();
-
-  // The buttons that move the example people only make sense on the demo account
-  panel.querySelector('.demo-tools').classList.toggle('hidden', !isDemoUser);
 }
 
 document.addEventListener('change', async (e) => {
@@ -167,20 +161,10 @@ document.addEventListener('change', async (e) => {
 
   if (setting === 'pauseSharing') {
     document.getElementById('location-status').textContent = e.target.checked
-      ? 'Location sharing is paused. Your circle cannot see you.'
+      ? 'Location sharing is paused. Your circle only sees where you were last seen.'
       : '';
   }
 });
-
-async function runDemo(action) {
-  const status = document.getElementById('demo-status');
-  const res = await send('/api/demo', { action: action });
-
-  status.textContent = res.data.message || res.data.error || 'Done.';
-
-  refreshCircle();
-  pollNotifications().catch(() => {});
-}
 
 
 // Account
@@ -479,6 +463,8 @@ function showNotificationState() {
 
   if (!('Notification' in window)) {
     text.textContent = "This browser can't show system notifications.";
+  } else if (!window.isSecureContext) {
+    text.textContent = 'System notifications need HTTPS (or localhost).';
   } else if (Notification.permission === 'granted') {
     text.textContent = 'On. You get a system notification when this tab is in the background.';
   } else if (Notification.permission === 'denied') {

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.request import Request, urlopen
 
 import db as database
+from config import USER_AGENT
 
 DRIVE_MPH = 10        # at or above this speed someone counts as driving
 STOPPED_MPH = 3       # below this speed someone counts as stopped
@@ -299,7 +300,7 @@ def reverse_geocode(lat, lng):
     # Turns coordinates into a street address using OpenStreetMap's Nominatim
     request = Request(
         "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&lat=%.6f&lon=%.6f" % (lat, lng),
-        headers={"User-Agent": "SafetyCircles school project"},
+        headers={"User-Agent": USER_AGENT},
     )
     try:
         with urlopen(request, timeout=8) as response:
@@ -369,7 +370,7 @@ def check_weather_later(user_id, lat, lng):
 def check_weather(user_id, lat, lng):
     request = Request(
         "https://api.weather.gov/alerts/active?point=%.4f,%.4f" % (lat, lng),
-        headers={"User-Agent": "SafetyCircles school project", "Accept": "application/geo+json"},
+        headers={"User-Agent": USER_AGENT, "Accept": "application/geo+json"},
     )
     try:
         with urlopen(request, timeout=8) as response:

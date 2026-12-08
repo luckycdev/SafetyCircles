@@ -2,6 +2,7 @@ import hashlib
 import math
 import re
 import secrets
+import sys
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -11,10 +12,9 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import db
-import demo
 import sms
 import tracking
-from config import COOKIE_SECURE, DEBUG, DEMO_LOGIN, EXAMPLE_USER_ID, HOST, PORT, SECRET_KEY
+from config import BEHIND_PROXY, COOKIE_SECURE, DEBUG, HOST, PORT, SECRET_KEY
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 PANELS = ("places", "settings", "account", "notifications", "routes", "circles")
@@ -34,7 +34,7 @@ app.teardown_appcontext(db.close_db)
 # These can be opened without being logged in. Everything else needs a login.
 PUBLIC_PATHS = (
     "/", "/login.css", "/login.js",
-    "/api/login", "/api/login/demo", "/api/register", "/api/logout",
+    "/api/login", "/api/register", "/api/logout",
 )
 
 # Used to check a password even when the email does not exist, so a wrong
@@ -146,10 +146,6 @@ def wait_seconds():
     return 0
 
 
-def is_demo_account(user):
-    return user["userId"] == EXAMPLE_USER_ID or user["email"] == "vincent@example.com"
-
-
 def valid_email(email):
     return len(email) <= 100 and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) is not None
 
@@ -197,13 +193,16 @@ def register():
     if len(password) > 128:
         return fail("The password can be at most 128 characters.")
 
+    if db.get_user_by_phone(phone) is not None:
+        return fail("An account with that phone number already exists.", 409)
+
     now = time.time()
     recent = [t for t in NEW_ACCOUNTS.get(request.remote_addr, []) if now - t < 3600]
     if len(recent) >= MAX_NEW_ACCOUNTS:
         return fail("Too many new accounts from this address. Try again later.", 429)
     NEW_ACCOUNTS[request.remote_addr] = recent + [now]
 
-    # A new account starts with no circles. The example circles belong to the demo.
+    # A new account starts with no circles
     user_id = db.add_user(first, last, email, phone, password)
     if user_id is None:
         return fail("An account with that email already exists.", 409)
@@ -229,20 +228,6 @@ def login():
 
     FAILED_LOGINS.pop(request.remote_addr, None)
     start_session(found["userId"])
-    return jsonify({"loggedIn": True})
-
-
-@app.route("/api/login/demo", methods=["POST"])
-def login_demo():
-    # John is the main demo account. Vincent is there to see an SOS from the other side.
-    data = request.get_json(silent=True) or {}
-    if data.get("user") == "vincent":
-        user = db.get_user_by_email("vincent@example.com")
-    else:
-        user = db.get_user(EXAMPLE_USER_ID)
-    if not DEMO_LOGIN or user is None:
-        abort(404)
-    start_session(user["userId"])
     return jsonify({"loggedIn": True})
 
 
@@ -279,7 +264,6 @@ def user():
     return jsonify({
         "userId": me["userId"],
         "name": me["firstName"] + " " + me["lastName"],
-        "isDemo": me["userId"] == EXAMPLE_USER_ID,
         "circles": [{"circleId": c["circleId"], "name": c["name"]} for c in circles],
         "sos": {"circleId": sos["circleId"], "name": sos["circleName"]} if sos else None,
     })
@@ -735,8 +719,6 @@ def delete_place(place_id):
 def account():
     me = db.get_user(session["userId"])
     if request.method == "POST":
-        if is_demo_account(me):
-            return fail("The demo account can't be changed. Create your own account.", 403)
         data = request.get_json(silent=True) or {}
         first = str(data.get("firstName") or "").strip()
         last = str(data.get("lastName") or "").strip()
@@ -757,6 +739,9 @@ def account():
         other = db.get_user_by_email(email)
         if other is not None and other["userId"] != me["userId"]:
             return fail("That email is already used by another account.", 409)
+        other = db.get_user_by_phone(phone)
+        if other is not None and other["userId"] != me["userId"]:
+            return fail("That phone number is already used by another account.", 409)
         db.update_account(me["userId"], first, last, email, phone)
         me = db.get_user(me["userId"])
     return jsonify({
@@ -771,8 +756,6 @@ def account():
 @app.route("/api/password", methods=["POST"])
 def password():
     me = db.get_user(session["userId"])
-    if is_demo_account(me):
-        return fail("The demo account can't be changed. Create your own account.", 403)
     wait = wait_seconds()
     if wait:
         return fail("Too many wrong passwords. Try again in %d seconds." % wait, 429)
@@ -869,28 +852,33 @@ def route_path(route_id):
     })
 
 
-@app.route("/api/demo", methods=["POST"])
-def demo_action():
-    if session["userId"] != EXAMPLE_USER_ID:
-        return fail("The demo tools only work on the demo account.", 403)
-    data = request.get_json(silent=True) or {}
-    try:
-        message = demo.run(db.get_db(), str(data.get("action")))
-    except ValueError as error:
-        return fail(str(error))
-    return jsonify({"message": message})
+# Makes the tables and starts the clean-up. This runs whenever the app is loaded,
+# whether by `py backend/app.py`, the tests or another web server.
+db.init_db()
+
+if BEHIND_PROXY:
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
+
+def run():
+    if DEBUG:
+        print("Debug mode is on. Never use it on a network other people can reach.")
+        app.run(host=HOST, port=PORT, debug=True)
+        return
+
+    if HOST != "127.0.0.1" and not (COOKIE_SECURE or BEHIND_PROXY):
+        print("Warning: the site is open to your network over plain HTTP. See the README.")
+
+    from waitress import serve
+    print("Safety Circles is running at http://%s:%d" % (HOST, PORT))
+    serve(app, host=HOST, port=PORT, threads=8)
 
 
 if __name__ == "__main__":
-    db.init_db()
-    conn = db.connect()
-    demo.add_example_routes(conn)
-    tracking.delete_old_routes(conn)
-    conn.close()
-    if DEBUG:
-        print("Debug mode is on. Never use it on a network other people can reach.")
-    if HOST != "127.0.0.1" and not COOKIE_SECURE:
-        print("Warning: the site is open to your network over plain HTTP.")
-    if DEMO_LOGIN and not DEBUG:
-        print("Note: DEMO_LOGIN is on, set it to False in config.py before a real deployment.")
-    app.run(host=HOST, port=PORT, debug=DEBUG)
+    if len(sys.argv) > 1:
+        # Terminal commands like createuser, see commands.py
+        import commands
+        commands.run(sys.argv[1:], app, valid_email)
+    else:
+        run()

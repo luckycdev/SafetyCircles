@@ -1,4 +1,6 @@
 __pycache__/
-backend/data/*.db
+backend/data/*.db*
+*.db
+.pytest_cache/
 backend/data/secret_key
 backend/.env

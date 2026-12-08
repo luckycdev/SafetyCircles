@@ -10,7 +10,6 @@ from urllib.request import Request, urlopen
 
 from config import TWILIO_FROM, TWILIO_SID, TWILIO_TOKEN
 
-TRIAL_ERROR = 572006                    # Twilio's "trial accounts can only use templates"
 TRIAL_TEMPLATE = "sms_customer_support"  # one of the templates a trial may send
 
 
@@ -58,12 +57,14 @@ def send_one(number, message):
 
     problem = post(number, message)
 
-    # A trial account can only send Twilio's own templates, so try one of those.
-    # It has none of our words, but the person still gets a text.
-    if problem and problem.get("code") == TRIAL_ERROR:
+    # If the real text fails for any reason (a trial account only allows Twilio's own
+    # templates, for example), send the template instead. It has none of our words,
+    # but the person still gets a text.
+    if problem:
+        print("Text to", number, "failed:", problem.get("message"), "- trying the template")
         problem = post(number, TRIAL_TEMPLATE)
         if problem is None:
-            print("Text to", number, "sent as a trial template, the real message is only in the app")
+            print("Text to", number, "sent as the template, the real message is only in the app")
 
     if problem:
         print("Text to", number, "failed:", problem.get("message"))

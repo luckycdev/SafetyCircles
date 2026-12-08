@@ -101,7 +101,6 @@ const routeLayer = L.layerGroup().addTo(map);
 
 const memberNames = {};
 let currentUserId = null;
-let isDemoUser = false;
 let openPopupUser = null;
 let redrawing = false;
 let sosNearby = false;
@@ -357,6 +356,12 @@ function locationFailed(error) {
 
 // During an SOS the GPS is asked for its best fix and never a saved one
 function startWatching(precise) {
+  // Browsers only give out the location on HTTPS pages (or on localhost)
+  if (!window.isSecureContext) {
+    locationStatus.textContent = 'Location sharing needs HTTPS. Open this site with https:// or from localhost.';
+    return;
+  }
+
   if (!navigator.geolocation) {
     locationStatus.textContent = 'Your browser does not support location.';
     return;
@@ -403,7 +408,7 @@ async function sendLocation(position) {
   });
 
   if (res.data.paused) {
-    locationStatus.textContent = 'Location sharing is paused. Your circle cannot see you.';
+    locationStatus.textContent = 'Location sharing is paused. Your circle only sees where you were last seen.';
   }
 
   if (res.ok && circleSelect.value) {
@@ -418,7 +423,6 @@ async function load() {
   const user = await getJSON('/api/user');
 
   currentUserId = user.userId;
-  isDemoUser = user.isDemo;
   document.getElementById('user-name').textContent = user.name;
 
   user.circles.forEach((c) => circleSelect.add(new Option(c.name, c.circleId)));

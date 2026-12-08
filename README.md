@@ -1,96 +1,175 @@
 # Safety Circles
 
-### Project Overview
+Safety Circles is a web app for sharing your location with friends and family. You see them on a live map, get a notification when someone arrives somewhere, and can send an SOS that notifies and texts your whole circle.
 
-Safety Circles is a web-based personal safety application that helps users share their location with trusted contacts and send emergency alerts.
+## What it does
 
----
+- Accounts with hashed passwords, a lockout after too many wrong passwords, and sign-out on your other devices when you change your password.
+- Circles you create yourself. People join with an invite code (the owner approves them) or by being invited by email or phone number. Owners can rename the circle, remove members, make a new code and delete it. Anyone can mute a circle for themselves.
+- A live map of the circle with each person's speed and battery level. You can pause sharing whenever you want.
+- SOS. It notifies the circle and texts them a Google Maps link to your exact spot. While it's on, the phone uses the best GPS it has. There is also a Call 911 button.
+- Places with arrival and departure alerts. You can create, edit and delete them.
+- Drives are picked up automatically and kept in a route history, and you can delete your own.
+- Notifications with an unread count, plus browser notifications for arrivals, low battery, finished drives and severe weather (US only).
 
-### Instructions to run the app
-1. Install Python
-2. Run `pip install -r backend/requirements.txt`
-3. Modify backend/config.py if you need to
-4. Run `py backend/app.py`
-5. View the app at `127.0.0.1:5000` (5000 may be different if you changed config.py)
+## Running it on your own computer
 
-The first run creates `backend/data/safetycircles.db` with example data. The first page is a login page: create an account, or press **Try the demo** to sign in as John, who has the example circles, or **Log in as Vincent** to see an SOS from the other side (use a private window if John is open in the same browser). New accounts start with no circles. Passwords are saved only as salted hashes, and the example accounts have no password, so the demo button is the only way into them. The key that signs the login cookie is made on the first run and saved in `backend/data/secret_key` (not committed). Set `COOKIE_SECURE = True` in config.py when you serve the site over HTTPS, and `DEMO_LOGIN = False` to remove the demo button. John's location, speed and battery come from your browser, so allow location access. The example people (Vincent, Jessica, Victoria) don't move, so Settings has demo buttons that move them to try the notifications. Demo drives are added to the route history on startup. Drives older than 60 days are deleted automatically. If you change an existing table in `schema.sql`, delete the .db file so it is rebuilt. Delete the .db file to reset it.
+You need Python 3. It's tested on 3.13.
 
-### SOS texts
+```
+pip install -r backend/requirements.txt
+py backend/app.py
+```
 
-When someone starts an SOS, the other members of the circle get an in-app notification and a text message with a Google Maps link to the exact spot. They get another text when the SOS ends. A phone number is required to create an account, and a number is saved as +1 and ten digits unless it starts with a country code. Texts are sent with Twilio, and until you set it up the text is printed in the terminal instead.
+On Mac or Linux, use `python3` instead of `py`. Then open http://127.0.0.1:5000 and create an account.
 
-1. Make a free Twilio account and get a phone number.
-2. Copy `backend/.env.example` to `backend/.env` and fill in your Account SID, Auth Token and Twilio number. The `.env` file is not committed. Restart the app after changing it.
+Running it only on your own computer has some limits:
 
-A free trial account can only text numbers you have verified in the Twilio console, and it can only send Twilio's own template messages, not custom text. When Twilio refuses the real message, the app sends the template `sms_customer_support` instead (change `TRIAL_TEMPLATE` in `sms.py` to use another one). That text has no name or location, so those are only in the app. Real SOS texts need an upgraded account, and sending to US numbers may also need carrier registration.
+- Only you can use it. Other people and your phone can't reach `127.0.0.1`, so anyone who needs to join has to use a copy on a server (see below).
+- There's no HTTPS. Browsers allow location and notifications over plain HTTP on `localhost` and nowhere else. If you set `HOST=0.0.0.0` so a phone on your wifi can connect, the phone's browser will refuse to share its location or show notifications, and your password and location will cross the network unencrypted. 
+- It stops when your computer sleeps or turns off, meaning no arrival alerts, drives, or SOS texts until it is back online.
 
-While an SOS is on, the browser asks for the best GPS fix and sends a new location every few seconds, even if sharing is paused. The SOS stays on after a page refresh until it is deactivated. Starting more than 5 SOS alerts in an hour is blocked.
+## Terminal commands
 
-To test texts with your own phone, put `DEMO_PHONE=+1...` in `backend/.env`. When the app starts it gives that number to the example user Vincent, so an SOS from John in the Family circle texts you.
+The file that starts the site also runs admin commands. Run them from the same folder, so they use the same `.env` and database.
 
-### Circles
+```
+py backend/app.py listusers              show every account
+py backend/app.py createuser             make an account
+py backend/app.py deleteuser EMAIL       delete an account and its data
+py backend/app.py setpassword EMAIL      set a new password
+py backend/app.py testsms PHONE          send a test text
+py backend/app.py cleanup                delete old drives and notifications now
+py backend/app.py backup [FILE]          save a copy of the database
+py backend/app.py help                   list the commands
+```
 
-The **Manage** button next to the circle list opens the circle panel. Anyone can create a circle and becomes its owner. Other people get in two ways: with the circle's invite code (the owner has to approve them), or a member invites their account by email or phone number (they have to accept). Members can see who is in the circle, invite people and leave. The owner can also remove members, make a new invite code, rename the circle and delete it, which deletes its places and alerts too. The owner can't leave, only delete. Every step sends a notification. Older databases get the invite codes and the new table added on start, so the .db file does not need to be deleted.
+`createuser` asks for anything you leave out (you can also pass `--first`, `--last`, `--email` and `--phone`) and always asks for the password without showing it. `deleteuser` asks you to type yes first, or you can add `--yes`. If the person owns a circle, it goes to another member, or is deleted if they were the only one in it. There's no "forgot password" email, so `setpassword` is how you help someone who's locked out, and it signs them out everywhere else. `cleanup` runs by itself every hour anyway, so you rarely need it. `backup` saves to a dated file in the current folder unless you give it a path. Typing `create-user` instead of `createuser` works too.
 
-### Security
+## Settings
 
-- Passwords are hashed, logins are rate limited, and changing your password signs out your other devices.
-- Changing your email needs your current password.
-- Requests from other websites are refused, and the site sends a Content Security Policy plus other safety headers.
-- All database queries use parameters, and everything shown on the page is escaped.
-- The site only listens on this computer by default. Settings go in `backend/.env`:
-  - `HOST=0.0.0.0` lets other devices on your network connect (only use this on a network you trust)
-  - `DEBUG=1` turns on the Flask debugger (only for development, never on a network)
-  - `COOKIE_SECURE=1` once the site is served over HTTPS
-- Before a real deployment: serve it over HTTPS, set `DEMO_LOGIN = False` in `config.py`, and use a real web server instead of `app.run`.
-- Run `pip install -r backend/requirements.txt` again, the Flask versions were updated for security fixes.
+Settings go in `backend/.env`. Copy `backend/.env.example` to `backend/.env` and fill in what you need. The file is gitignored. Restart the app after changing it.
 
-### Technology Stack
+`HOST` is where the site listens, `127.0.0.1` by default, which means only this computer. Keep it that way when nginx is in front. `PORT` is the port, 5000 by default.
 
-Backend: Python
+`BEHIND_PROXY=1` goes on when nginx sits in front of the app. The app only sees nginx's connection otherwise, so every visitor would look like `127.0.0.1` and the wrong-password lockout would hit everyone at once. This setting lets it see the real visitor address and whether they used HTTPS.
 
-Backend Framework: Flask
+`COOKIE_SECURE=1` goes on when the site is served over HTTPS. The login cookie is then never sent over plain HTTP, and browsers are told to always use HTTPS for the site. Don't turn it on for plain HTTP, because logging in will stop working.
 
-Frontend: HTML, CSS and JavaScript
+`CONTACT` is your email. OpenStreetMap and the weather service ask to be able to reach whoever is sending them requests, and this goes in the request headers.
 
-Location Services: Browser Geolocation API
+`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM_NUMBER` are for SOS texts, covered below.
 
-Version Control: GitHub
+`SAFETYCIRCLES_DATA_DIR` moves the database and secret key somewhere other than `backend/data`.
 
-### Main Features
+`SAFETYCIRCLES_SECRET_KEY` is the key that signs the login cookie. If you leave it out, one is made on first run and saved as `backend/data/secret_key`. Don't commit it or share it. If it's replaced, everyone gets logged out.
 
-User registration and login.
+`DEBUG=1` turns on the Flask debugger, which reloads the page when you edit code. Its error page lets anyone who can reach it run code on your machine, so only use it on your own computer.
 
-Create and manage trusted safety circles.
+## SOS texts
 
-Share real-time location with trusted contacts.
+When someone starts an SOS, the rest of the circle gets a notification in the app and a text with a Google Maps link to the exact spot. They get another text when it ends. A phone number is required to sign up. It's saved as `+1` plus ten digits unless it starts with a country code, and two accounts can't share a number.
 
-Send emergency SOS alerts.
+Texts go out through Twilio. Until you set it up, they're printed in the terminal instead.
 
-Display user location on an interactive map.
+1. Make a Twilio account and get a phone number.
+2. Put your Account SID, Auth Token and Twilio number in `backend/.env`.
+3. Run `py backend/app.py testsms +1YOURNUMBER` to check it.
 
-Manage location-sharing and notification settings.
+The app always tries the real message first. If Twilio refuses it for any reason, it sends the template `sms_customer_support` instead (change `TRIAL_TEMPLATE` in `backend/sms.py` to use a different one). A free trial account can only text numbers you've verified in the Twilio console and can only send Twilio's own templates, so on a trial the template is what gets through. It has no name or location in it, so those only show up in the app. Real SOS texts need an upgraded Twilio account, and texting US numbers may also need carrier registration.
 
-Notifications show an unread count, can be cleared, and are deleted after 30 days.
+While an SOS is on, the browser asks for the best GPS fix and sends a new position every few seconds, even if sharing is paused. It stays on after a page refresh until you turn it off. Starting more than 5 in an hour is blocked, and muting a circle never mutes an SOS. The app doesn't contact emergency services. The Call 911 button just dials from the phone.
 
-Places can be edited as well as created. Arrival and departure alerts wait until someone is a little past a place's edge before saying they left, so a jumpy GPS doesn't repeat them.
+## Hosting it on a server with nginx
 
-Any circle can be muted for yourself (arrivals, low battery, drives). SOS alerts always come through.
+These steps assume a Linux server you control (Ubuntu here) and a domain name pointed at it. Set up HTTPS. Without it, devices won't share their location.
 
-You can delete your own finished drives from your route history.
+1. Put the code on the server and install it.
 
-### Development Goals
+```
+sudo apt install python3 python3-venv nginx certbot python3-certbot-nginx
+git clone https://github.com/luckycdev/SafetyCircles ~/SafetyCircles
+cd ~/SafetyCircles
+sudo python3 -m venv venv
+sudo venv/bin/pip install -r backend/requirements.txt
+cp backend/.env.example .env
+```
 
-Set up the Python Flask backend.
+2. Fill `backend/.env` with at least this, then run `chmod 600 backend/.env`. Add the Twilio settings if you want texts.
 
-Build the initial frontend interface.
+```
+HOST=127.0.0.1
+BEHIND_PROXY=1
+COOKIE_SECURE=1
+CONTACT=you@yourdomain.com
+```
 
-Integrate an interactive map.
+3. Set up nginx. Save this as `/etc/nginx/sites-available/safetycircles` with your own domain, then run `sudo ln -s /etc/nginx/sites-available/safetycircles /etc/nginx/sites-enabled/` and `sudo nginx -t && sudo systemctl reload nginx`.
 
-Implement location-sharing functionality.
+```
+server {
+    listen 80;
+    server_name safetycircles.yourdomain.com;
+    client_max_body_size 1m;
 
-Develop emergency alert features.
+    location / {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
 
-### Project Status
+4. Set an A record in your DNS records named safetycircles and pointing to your public ip
 
-Initial development and project setup.
+5. Get a certificate with `sudo certbot --nginx -d yourdomain.com`. It edits the nginx file for you and renews the certificate on its own.
+
+6. Open ports 80 and 443 (TCP) in the firewall and nothing else. Do not open port 5000 so that it stays private to the server.
+
+7. Make the first account on the site, or with `sudo venv/bin/python backend/app.py createuser`.
+
+The database is `backend/data/safetycircles.db`. Back it up with `py backend/app.py backup` instead of copying the file while the site is running, for example from a daily cron job. Keep a copy of `backend/data/secret_key` too.
+
+To update, run `git pull` and `venv/bin/pip install -r backend/requirements.txt`, then restart the program. New database columns are added on start.
+
+### Local or hosted
+
+Hosting gets you everything the local setup can't. Other people and their phones can join. Location sharing and browser notifications work on phones, because the site is HTTPS. Passwords and locations are encrypted on the way. The alerts and SOS texts keep working while your own computer is off, and the cookie and HSTS protections are switched on. Run locally, you get none of that except on `localhost` itself, where location and notifications work for you alone.
+
+Hosting doesn't change one limit. Since this is a web page and not a phone app, phones pause web pages when the screen locks or the browser goes to the background. A person's location stops updating until they open the page again, and drive detection stops with it. Keeping the page open with the screen on is the reliable way to share.
+
+## Privacy and security
+
+Passwords are stored as salted hashes. Login, password changes and email changes are rate limited, and changing your email needs your password. Every database query uses parameters, anything shown on the page is escaped, and there is a strict Content Security Policy. Requests that come from other websites are refused.
+
+Drives are deleted after 60 days and notifications after 30. Everyone in a circle can see the live location, battery and drive history of the others, and anyone can pause sharing.
+
+A few outside services are involved. Map tiles come from OpenStreetMap and the map library from unpkg. An address you type into a place goes from your browser to OpenStreetMap's search. The server looks up addresses for drive starts and ends with OpenStreetMap, and checks api.weather.gov for severe weather at each person's position about every 10 minutes (US only). Turning off the severe weather setting stops that check for that person.
+
+Signing up with an email that's already taken says so, which tells a visitor that the email has an account. Stopping that would take email verification, which this doesn't have.
+
+## Tests
+
+```
+pip install -r requirements-dev.txt
+py -m pytest
+```
+
+The tests use a temporary database, so the main one is not touched, and they don't send real texts or call outside services. They cover accounts and login security, circles, places and arrival alerts, SOS, notifications, drives, settings, texts and the terminal commands. `requirements-dev.txt` only holds the testing tools, which a server doesn't need.
+
+## Layout
+
+```
+backend/app.py          the web server and routes, and it runs the terminal commands
+backend/commands.py     the terminal commands
+backend/db.py           database queries
+backend/tracking.py     locations, arrival alerts, drives, battery and weather
+backend/sms.py          SOS texts
+backend/config.py       reads the settings from backend/.env
+backend/schema.sql      the tables
+frontend/               pages, styles and scripts
+tests/                  automated tests
+```
+
+ Safety Circles is built with Python and Flask (served by waitress), SQLite, plain HTML, CSS and JavaScript, Leaflet for the map, and the browser's Geolocation API.
